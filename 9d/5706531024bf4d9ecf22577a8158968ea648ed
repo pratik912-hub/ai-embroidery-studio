@@ -1,0 +1,107 @@
+.gitignore
+  s_57d4c45d43219d::t_df0bc4d869ffc2 1-16
+README.md
+  s_57d4c45d43219d::t_52accbcf23c4be 1-80
+backend/assistant.py
+  s_57d4c45d43219d::t_bdc52bbd728c67 1-214
+backend/engine/colors.py
+  s_57d4c45d43219d::t_a84f268a748063 1-56
+backend/engine/compile.py
+  s_57d4c45d43219d::t_96ebe224a5b084 1-179
+backend/engine/export.py
+  s_57d4c45d43219d::t_1823b9dbc7cf4c 1-184
+backend/engine/interface.py
+  s_57d4c45d43219d::t_4c67ce72f745e7 1-56
+backend/engine/optimize.py
+  s_57d4c45d43219d::t_effb66a7eec95c 1-95
+backend/engine/quality.py
+  s_57d4c45d43219d::t_797cf50b019765 1-190
+backend/engine/stitches.py
+  s_57d4c45d43219d::t_698ceb4f403a3c 1-396
+backend/engine/turning.py
+  s_57d4c45d43219d::t_d8a93866595d34 1-335
+backend/main.py
+  s_57d4c45d43219d::t_4de7dba546b7eb 1-203
+backend/pipeline/analyze.py
+  s_57d4c45d43219d::t_8dcca9c543920c 1-555
+backend/pipeline/digitize.py
+  s_57d4c45d43219d::t_d7f2f0557a5496 1-658
+backend/pipeline/sample.py
+  s_57d4c45d43219d::t_065176c63335a7 1-34
+backend/requirements.txt
+  s_57d4c45d43219d::t_16d4b9a2fdf0bd 1-10
+backend/tests/test_engine.py
+  s_57d4c45d43219d::t_d822b8e714e400 1-153
+frontend/index.html
+  s_57d4c45d43219d::t_90f3f6f369f8a5 1-12
+frontend/package-lock.json
+  s_57d4c45d43219d::t_715fa80c53e83c 1-1868
+frontend/package.json
+  s_57d4c45d43219d::t_8dca514f3b0177 1-9
+frontend/src/App.tsx
+  s_57d4c45d43219d::t_da40d6d97bf8e2 1-113
+frontend/src/api.ts
+  s_57d4c45d43219d::t_d66086ff1db40b 1-41
+frontend/src/colors.ts
+  s_57d4c45d43219d::t_58bb5945719137 1-41
+frontend/src/components/AssistantPanel.tsx
+  s_57d4c45d43219d::t_0f518143565cd4 1-74
+frontend/src/components/Bars.tsx
+  s_57d4c45d43219d::t_0d1ac7906b2643 1-94
+frontend/src/components/CanvasView.tsx
+  s_57d4c45d43219d::t_3f74f4770c99ed 1-324
+frontend/src/components/Dialogs.tsx
+  s_57d4c45d43219d::t_6ed9a260f2ce2c 1-216
+frontend/src/components/Inspector.tsx
+  s_57d4c45d43219d::t_5bf12a14f6db39 1-237
+frontend/src/components/LayerList.tsx
+  s_57d4c45d43219d::t_4b112ba3c0e8d0 1-42
+frontend/src/components/PatternPanel.tsx
+  s_57d4c45d43219d::t_1783bcf1e0de53 1-117
+frontend/src/components/ThreadsPanel.tsx
+  s_57d4c45d43219d::t_05d49d3b2da1a0 1-114
+frontend/src/components/ToolBar.tsx
+  s_57d4c45d43219d::t_460d5105dcf714 1-55
+frontend/src/components/TopBar.tsx
+  s_57d4c45d43219d::t_4bae7a6f669d2d 1-49
+frontend/src/components/ui.tsx
+  s_57d4c45d43219d::t_b7a8a2c9b5353b 1-46
+frontend/src/geometry.ts
+  s_57d4c45d43219d::t_435d8318a0a571 1-104
+frontend/src/main.tsx
+  s_57d4c45d43219d::t_168d43123b585a 1-9
+frontend/src/render.ts
+  s_57d4c45d43219d::t_77bb59231f5928 1-463
+frontend/src/sim.ts
+  s_57d4c45d43219d::t_d27601c95f3bdf 1-41
+frontend/src/store.ts
+  s_57d4c45d43219d::t_47ebd93be4e5c8 1-287
+frontend/src/styles.css
+  s_57d4c45d43219d::t_e77cf7db03c147 1-148
+frontend/src/types.ts
+  s_57d4c45d43219d::t_9a62349010dd4e 1-73
+frontend/tsconfig.json
+  s_57d4c45d43219d::t_c6705b253e922b 1-8
+frontend/vite.config.ts
+  s_57d4c45d43219d::t_a3bb846342fec6 1-6
+run.sh
+  s_57d4c45d43219d::t_20e9cb0fd14cee 1-7
+prompt.text
+  s_57d4c45d43219d::t_b1939c1d13ae14 1-634
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "9d5706531024bf4d9ecf22577a8158968ea648ed",
+  "prompts": {},
+  "sessions": {
+    "s_57d4c45d43219d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3c8a1b3a-27e6-4215-a25c-edd12654ae9e",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "PratikSondagar912 <pratik912-hub@users.noreply.github.com>"
+    }
+  }
+}
