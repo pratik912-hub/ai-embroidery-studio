@@ -1,0 +1,634 @@
+# Build an AI-Powered Embroidery Digitizing Studio
+
+I want you to build a functional software project based on my idea. Do not just create a landing page, dashboard mockup, or static UI. I want an actual working application with a functional workflow.
+
+Before starting, carefully understand the entire product requirement below.
+
+## PROJECT VISION
+
+I want to build an AI-powered embroidery digitizing software specifically designed to reduce the manual work currently done by professional embroidery designers.
+
+My target users are embroidery designers and digitizers working in the Indian textile industry, especially Ahmedabad and Surat, Gujarat.
+
+Today, designers use software such as Wilcom EmbroideryStudio to manually recreate embroidery designs from photographs, garment references, images, and customer requirements.
+
+My goal is to automate as much of this process as possible.
+
+Even if the AI generates only 80% accurate results initially, the project can still be valuable if it significantly reduces manual digitizing time and allows professional designers to correct the remaining errors.
+
+The product should feel like a professional embroidery design workspace, not a generic AI image editor.
+
+---
+
+# 1. MAIN USER WORKFLOW
+
+The user should be able to follow this workflow:
+
+### Step 1: Upload a real design/reference
+
+The user uploads an image of:
+
+- Kurti embroidery.
+- Short kurta embroidery.
+- Blouse embroidery.
+- Saree embroidery.
+- Saree pallu.
+- Dupatta.
+- Floral motifs.
+- Borders.
+- Butti patterns.
+- Zari-inspired patterns.
+- Other textile embroidery designs.
+
+The image can be a photograph taken using a mobile phone, a reference image from WhatsApp, or an image from a customer.
+
+### Step 2: AI analyzes the design
+
+The application should analyze the image and attempt to identify:
+
+- Embroidery regions.
+- Individual objects.
+- Flowers.
+- Leaves.
+- Petals.
+- Borders.
+- Repeated motifs.
+- Shapes.
+- Thread colors.
+- Stitch patterns.
+- Possible stitch directions.
+- Dense and light embroidery regions.
+- Object boundaries.
+- Overlapping objects.
+
+The system should visually indicate the regions it has detected.
+
+### Step 3: Generate an embroidery design
+
+The AI should attempt to convert the detected design into an embroidery-digitized representation.
+
+It should create individual editable objects rather than flattening everything into a single image.
+
+Each object should have properties such as:
+
+- Object name.
+- Object type.
+- Stitch type.
+- Thread color.
+- Stitch angle.
+- Stitch density.
+- Underlay.
+- Width.
+- Height.
+- Stitch length.
+- Sequence/order.
+
+### Step 4: Display the generated design on a canvas
+
+The generated embroidery should appear inside a professional editing workspace.
+
+The designer should be able to:
+
+- Zoom.
+- Pan.
+- Select individual objects.
+- Move objects.
+- Resize objects.
+- Rotate objects.
+- Delete objects.
+- Duplicate objects.
+- Change thread colors.
+- Change stitch types.
+- Adjust stitch angles.
+- Adjust density.
+- Edit individual objects.
+- Toggle the original reference image.
+- Compare the original and generated output.
+- View individual layers.
+
+### Step 5: Optimize the embroidery design
+
+The application should analyze the generated design and provide recommendations such as:
+
+- Reduce excessive stitch density.
+- Correct stitch direction.
+- Fix overlapping objects.
+- Optimize sewing sequence.
+- Reduce unnecessary jumps.
+- Reduce unnecessary trims.
+- Improve color sequence.
+- Identify very small objects.
+- Detect potential stitching problems.
+- Suggest appropriate stitch types.
+
+The designer should be able to apply suggestions individually or apply selected corrections.
+
+### Step 6: Export the design
+
+The user should be able to export the generated embroidery design in supported formats.
+
+Investigate and implement formats that can realistically be supported.
+
+Priority:
+
+- DST.
+- SVG as an editable/vector intermediate.
+- Other formats where practical.
+
+Investigate EMB and EMD compatibility carefully.
+
+Do not falsely claim that an SVG, DST, EMB, or EMD file has the same capabilities.
+
+Do not simply rename file extensions.
+
+The ultimate objective is that the generated embroidery design can be opened and evaluated in Wilcom EmbroideryStudio.
+
+---
+
+# 2. APPLICATION DESIGN
+
+Create a professional desktop-like design workspace.
+
+The design should be inspired by professional CAD, vector editing, and embroidery digitizing software.
+
+Avoid a generic SaaS dashboard design.
+
+The main workspace should include:
+
+## Top Toolbar
+
+- New project.
+- Open project.
+- Save project.
+- Undo.
+- Redo.
+- Import image.
+- Export.
+- Zoom controls.
+- Design dimensions.
+- Stitch count.
+- AI digitize button.
+
+## Left Sidebar
+
+Tool categories:
+
+- Selection.
+- Move.
+- Rotate.
+- Resize.
+- Draw shape.
+- Create path.
+- Add object.
+- Manual digitizing.
+- Object/layer list.
+
+## Center Canvas
+
+The primary embroidery workspace.
+
+It should display:
+
+- Original reference image.
+- AI-generated vector objects.
+- Embroidery simulation.
+- Hoop/frame boundary.
+- Grid.
+- Rulers if practical.
+- Zoom and pan.
+- Selected object highlighting.
+
+The canvas should be interactive.
+
+Do not use a static screenshot as the canvas.
+
+## Right Sidebar
+
+When an object is selected, show its properties:
+
+- Object name.
+- Width.
+- Height.
+- Position.
+- Stitch type.
+- Thread color.
+- Stitch angle.
+- Density.
+- Underlay.
+- Stitch length.
+- Sequence.
+
+When no object is selected, show:
+
+- AI analysis.
+- Design statistics.
+- Machine settings.
+- Quality warnings.
+
+## AI Assistant Panel
+
+Create an integrated AI assistant that understands embroidery workflows.
+
+Example prompts:
+
+- "Digitize this flower using satin stitches."
+- "Use tatami stitches for the leaves."
+- "Optimize the stitch sequence."
+- "Reduce the number of thread colors."
+- "Make the design suitable for a kurti."
+- "Make the embroidery less dense."
+- "Suggest a thread combination."
+- "Improve the border."
+- "Find overlapping objects."
+- "Prepare this design for machine export."
+
+The AI assistant should be contextual to the current design.
+
+---
+
+# 3. IMAGE ANALYSIS AND AI
+
+I understand that real image-to-embroidery conversion is technically difficult.
+
+Do not pretend that a simple image trace creates professional machine embroidery.
+
+Create a modular architecture for the AI processing pipeline:
+
+1. Image upload.
+2. Image preprocessing.
+3. Background removal.
+4. Image segmentation.
+5. Embroidery region detection.
+6. Object identification.
+7. Color extraction.
+8. Vectorization.
+9. Stitch-type selection.
+10. Stitch generation.
+11. Sequence optimization.
+12. Quality checking.
+13. Preview rendering.
+14. Export.
+
+For the first version, use existing libraries, image-processing algorithms, or APIs where practical.
+
+If a real AI model/API is not configured, provide a working fallback using local image processing and clearly label its limitations.
+
+Do not create fake AI results.
+
+The application must distinguish between:
+
+- Real AI analysis.
+- Rule-based processing.
+- Mock/demo results.
+
+---
+
+# 4. EMBROIDERY OBJECT MODEL
+
+Create an internal object model for the design.
+
+A design may contain multiple objects.
+
+Each object should support properties such as:
+
+- ID.
+- Name.
+- Geometry/path.
+- Object category.
+- Stitch type.
+- Thread color.
+- Stitch angle.
+- Density.
+- Underlay.
+- Stitch length.
+- Position.
+- Width.
+- Height.
+- Layer/order.
+- Lock status.
+- Visibility.
+- Selected state.
+
+The architecture should allow future integration with a real embroidery engine.
+
+Do not make the project dependent on image pixels alone.
+
+The generated design should have editable objects and parameters.
+
+---
+
+# 5. STITCH VISUALIZATION
+
+The application must attempt to visually represent the embroidery stitches.
+
+Implement visual rendering for:
+
+### Running stitch
+A sequence of short line segments following a path.
+
+### Satin stitch
+Parallel stitches across a narrow shape.
+
+### Tatami/fill stitch
+A filled region represented by rows of stitches with configurable angles.
+
+### Zigzag
+Alternating stitches along a path.
+
+The rendering should be based on actual generated stitch paths where possible, not merely a colored shape with a label saying "Satin."
+
+Create a stitch simulation mode.
+
+Allow the user to:
+
+- View the complete design.
+- View stitches individually.
+- Simulate stitching order.
+- Play/pause simulation if feasible.
+- Inspect thread color changes.
+- See jump/travel movements.
+
+---
+
+# 6. MACHINE SETTINGS
+
+Create a machine configuration panel.
+
+Allow the user to specify:
+
+- Machine name.
+- Machine manufacturer.
+- Hoop size.
+- Maximum design width.
+- Maximum design height.
+- Number of needles.
+- Thread colors.
+- Supported output format.
+
+For the initial version, create a generic machine profile.
+
+The system must check whether the design exceeds the configured embroidery area.
+
+Add warnings for:
+
+- Design dimensions exceeding hoop size.
+- Excessive stitch count.
+- Very small objects.
+- Long stitches.
+- Excessive jumps.
+- Excessive color changes.
+
+Do not invent compatibility with specific machine models.
+
+---
+
+# 7. FILE FORMAT REQUIREMENTS
+
+The application should be architected to support embroidery file exports.
+
+Investigate actual format capabilities.
+
+I want to evaluate the generated output in Wilcom EmbroideryStudio.
+
+The system should prioritize:
+
+- DST export where technically feasible.
+- SVG for vector exchange.
+- An internal editable project format.
+
+Investigate EMB and EMD separately.
+
+Do not claim that we can generate native Wilcom EMB files unless the implementation genuinely supports it.
+
+If a format is unsupported, explain the limitation clearly and provide a practical alternative.
+
+The exported files should be generated from actual embroidery objects/stitches, not merely the uploaded image.
+
+---
+
+# 8. CUSTOM FEATURES THAT WOULD HELP REAL DESIGNERS
+
+Include the following features in the architecture and implement those feasible for the MVP:
+
+### AI Stitch Recommendation
+Recommend stitch types for selected objects.
+
+### Thread Color Assistant
+Suggest thread colors and allow custom palettes.
+
+### Stitch Optimization
+Reduce unnecessary jumps and travel movements.
+
+### Design Comparison
+Display:
+
+Original photograph | AI-generated embroidery
+
+### Overlay Mode
+Overlay the generated design on top of the original reference.
+
+### AI Quality Checker
+Show warnings and suggestions.
+
+### Design Repetition
+Duplicate motifs horizontally, vertically, circularly, or along a path.
+
+### Border Generator
+Repeat selected motifs along a border.
+
+### Symmetry
+Mirror and rotate design objects.
+
+### Object Editing
+Allow users to modify individual motifs.
+
+### Fabric Presets
+Create editable presets for different fabric types.
+
+Do not pretend that the presets are validated by professional embroidery testing.
+
+### Design Statistics
+
+Show:
+
+- Total stitch count.
+- Number of objects.
+- Number of thread colors.
+- Design width.
+- Design height.
+- Estimated thread consumption if feasible.
+- Estimated production time if feasible.
+
+Clearly identify estimates.
+
+---
+
+# 9. TECHNICAL STACK
+
+Use a practical technology stack.
+
+Preferred frontend:
+
+- React.
+- TypeScript.
+- Next.js if appropriate.
+
+For the canvas, evaluate and choose a suitable technology:
+
+- SVG.
+- HTML Canvas.
+- Konva.
+- Fabric.js.
+- Other suitable libraries.
+
+The canvas must support interaction and editing.
+
+Backend:
+
+- Python.
+- FastAPI where appropriate.
+
+Image processing:
+
+- OpenCV.
+- Segmentation tools.
+- Vectorization tools.
+- Appropriate image-processing libraries.
+
+Embroidery:
+
+- Evaluate Ink/Stitch and compatible libraries.
+- Keep embroidery generation separate from the frontend.
+- Create a modular engine interface.
+
+Database:
+
+Use local storage initially or a lightweight local database if appropriate.
+
+Avoid adding complex infrastructure before necessary.
+
+The application should be runnable locally.
+
+---
+
+# 10. DEVELOPMENT INSTRUCTIONS
+
+I want you to ACTUALLY BUILD THE PROJECT.
+
+Do not stop at:
+
+- A research report.
+- A product description.
+- A landing page.
+- A dashboard mockup.
+- A static canvas.
+- A list of future features.
+
+Build a functional MVP.
+
+### First, create:
+
+1. The application structure.
+2. The main workspace.
+3. Image upload.
+4. Reference image rendering on the canvas.
+5. Interactive canvas.
+6. Object/layer system.
+7. Basic image segmentation or color extraction.
+8. SVG/vector conversion where practical.
+9. Basic stitch generation.
+10. Stitch visualization.
+11. Object properties panel.
+12. AI analysis panel.
+13. Quality warnings.
+14. Design export.
+15. Save/load project functionality.
+
+### Important:
+
+Start with the core design workspace.
+
+Do not waste time building a marketing website, authentication, pricing page, or admin dashboard.
+
+The first objective is to make the actual embroidery digitizing workflow work.
+
+If a feature cannot be implemented completely, implement a working partial version and clearly explain what is missing.
+
+Do not create buttons that do nothing.
+
+Do not fabricate AI analysis.
+
+Do not use placeholder designs as the only functionality.
+
+Use a sample design only as a demo, and allow the user to upload their own image.
+
+---
+
+# 11. PRODUCT EXPERIENCE
+
+The software should feel like an application that a professional designer could eventually use.
+
+The visual design should be:
+
+- Professional.
+- Clean.
+- Modern.
+- Technical.
+- High-quality.
+- Suitable for a desktop workflow.
+- Efficient for long working sessions.
+
+Use a light workspace with a neutral background and a dark/technical toolbar if appropriate.
+
+Avoid excessive gradients, huge cards, marketing-style layouts, and unnecessary animation.
+
+Prioritize the canvas and the actual embroidery workflow.
+
+---
+
+# 12. FIRST DEVELOPMENT TARGET
+
+For the first working prototype, use a simple floral embroidery image.
+
+The application should:
+
+1. Allow the user to upload an image.
+2. Display the reference image on the canvas.
+3. Extract colors and approximate objects.
+4. Allow object separation.
+5. Convert basic shapes into vectors.
+6. Assign stitch types.
+7. Generate basic stitch paths.
+8. Show the embroidery simulation.
+9. Allow object editing.
+10. Export a supported embroidery file if technically feasible.
+11. Save the project.
+
+This is the initial proof of concept.
+
+After this works, we will progressively support more complex designs such as kurti embroidery, blouse neck patterns, borders, saree pallu, and other Gujarati textile embroidery styles.
+
+---
+
+# 13. YOUR ROLE
+
+Act as:
+
+- Senior software architect.
+- AI engineer.
+- Computer vision engineer.
+- Frontend developer.
+- Embroidery digitizing software specialist.
+- Product designer.
+
+Think carefully about the architecture before implementing it.
+
+Build a system that can eventually support professional embroidery workflows, but start with a realistic MVP.
+
+Explain your implementation choices briefly.
+
+If you need to choose between a visually impressive but nonfunctional feature and a simple functional feature, choose the functional feature.
+
+If a genuine embroidery engine is not available, build the modular integration layer and a basic working stitch generator rather than falsely claiming professional-quality digitization.
+
+**Start building the project now. First establish the application architecture and create the working digitizing workspace. Then implement the core workflow incrementally.**

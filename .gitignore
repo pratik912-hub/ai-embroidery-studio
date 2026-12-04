@@ -1,0 +1,16 @@
+# dependencies / builds
+frontend/node_modules/
+frontend/dist/
+.venv/
+__pycache__/
+*.pyc
+# local data (saved projects stay on your machine)
+data/projects/*.json
+# env / secrets
+.env
+.env.*
+*.key
+# editor / OS
+.vscode/
+.idea/
+.DS_Store

@@ -1,0 +1,10 @@
+fastapi
+uvicorn[standard]
+python-multipart
+pyembroidery
+shapely>=2.0
+opencv-python
+numpy
+scikit-image
+scipy
+pillow

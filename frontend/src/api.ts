@@ -1,0 +1,41 @@
+import { CheckResult, Design, EmbObject, Machine, P3 } from './types'
+
+async function j<T>(r: Response): Promise<T> {
+  if (!r.ok) {
+    let msg = r.statusText
+    try { const d = await r.json(); msg = d.detail || JSON.stringify(d) } catch { /* ignore */ }
+    throw new Error(msg)
+  }
+  return r.json()
+}
+const post = <T,>(url: string, body: unknown) => fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then(r => j<T>(r))
+
+export interface DigitizeParams { targetWidthMm: number; maxColors: number; minObjectMm2: number; removeBackground: 'auto' | 'off'; detail: number; crop?: number[] }
+export interface DigitizeResult {
+  source: string; objects: EmbObject[]
+  reference: { dataUrl: string; widthMm: number; heightMm: number }
+  analysis: any
+}
+export const api = {
+  health: () => fetch('/api/health').then(r => j<any>(r)),
+  formats: () => fetch('/api/formats').then(r => j<Record<string, any>>(r)),
+  digitize: (file: File, p: DigitizeParams) => {
+    const f = new FormData()
+    f.append('file', file)
+    Object.entries(p).forEach(([k, v]) => { if (v !== undefined && v !== null) f.append(k, Array.isArray(v) ? v.map(n => n.toFixed(4)).join(',') : String(v)) })
+    return fetch('/api/digitize', { method: 'POST', body: f }).then(r => j<DigitizeResult>(r))
+  },
+  digitizeSample: (p: DigitizeParams) => post<DigitizeResult>('/api/digitize-sample', p),
+  stitch: (objects: EmbObject[]) => post<{ results: Record<string, { underlay: P3[]; top: P3[]; count: number; length: number; error?: string }> }>('/api/stitch', { objects }),
+  check: (design: Pick<Design, 'objects' | 'machine'> & { name?: string }) => post<CheckResult>('/api/check', design),
+  recommend: (obj: EmbObject) => post<{ stitchType: string; reason: string; params: Record<string, any> }>('/api/recommend', obj),
+  split: (obj: EmbObject) => post<{ parts: [number, number][][] }>('/api/split', obj),
+  assistant: (message: string, design: any, selection: string[], history: any[]) => post<{ message: string; ops: any[]; source: string }>('/api/assistant', { message, design, selection, history }),
+  exportFile: (design: any, format: string, includeStitches = true) =>
+    post<{ filename: string; mime: string; dataBase64: string; bytes: number; info: any; stats: any; verification: any }>('/api/export', { design, format, includeStitches }),
+  projects: () => fetch('/api/projects').then(r => j<{ name: string; modified: number; bytes: number }[]>(r)),
+  saveProject: (name: string, project: unknown) => fetch('/api/projects/' + encodeURIComponent(name), { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(project) }).then(r => j<any>(r)),
+  loadProject: (name: string) => fetch('/api/projects/' + encodeURIComponent(name)).then(r => j<any>(r)),
+  deleteProject: (name: string) => fetch('/api/projects/' + encodeURIComponent(name), { method: 'DELETE' }).then(r => j<any>(r)),
+}
+export type MachineT = Machine
