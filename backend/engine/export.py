@@ -15,7 +15,7 @@ from xml.sax.saxutils import escape
 
 import pyembroidery as pe
 
-from .compile import COLOR_CHANGE, END, JUMP, STITCH, TRIM, compile_stream, design_stats, get_stitches, machine_of, ordered
+from .compile import COLOR_CHANGE, END, JUMP, STITCH, STOP, TRIM, compile_stream, design_stats, get_stitches, machine_of, needle_plan, ordered
 
 FORMAT_INFO = {
     "dst": {"label": "DST (Tajima)", "implemented": True, "stitches": True, "colors": False, "objects": False,
@@ -25,7 +25,14 @@ FORMAT_INFO = {
             "note": "Stitch-only format with thread colours (mapped to PES palette). Written by pyembroidery (PES v1). Not editable as objects."},
     "exp": {"label": "EXP (Melco)", "implemented": True, "stitches": True, "colors": False, "objects": False, "note": "Stitch-only, no colours."},
     "jef": {"label": "JEF (Janome)", "implemented": True, "stitches": True, "colors": True, "objects": False, "note": "Stitch-only with Janome palette colours."},
-    "vp3": {"label": "VP3 (Pfaff/Husqvarna)", "implemented": True, "stitches": True, "colors": True, "objects": False, "note": "Stitch-only with RGB colours."},
+    "vp3": {"label": "VP3 (Pfaff/Husqvarna)", "implemented": True, "stitches": True, "colors": True, "objects": False, "note": "Stitch-only with RGB colours. VP3 has no STOP command: applique stops are not kept."},
+    "tbf": {"label": "TBF (Tajima, multi-needle)", "implemented": True, "stitches": True, "colors": True, "objects": False, "needles": True,
+            "note": "Tajima TBF stitch file with explicit NEEDLE numbers per colour block (from the needle plan / machine needle map). Written by pyembroidery. "
+                    "Stitch-only, not editable as objects. Verified by re-reading the file; not tested on a physical Tajima machine."},
+    "u01": {"label": "U01 (Barudan)", "implemented": True, "stitches": True, "colors": False, "objects": False, "needles": True,
+            "note": "Barudan stitch file with explicit needle numbers per colour block. Written by pyembroidery; verified by re-reading. Not tested on a physical Barudan machine."},
+    "worksheet": {"label": "Production worksheet (HTML)", "implemented": True, "stitches": False, "colors": True, "objects": False,
+                  "note": "Printable sheet for the machine operator: size, stitch count, needle plan (colour -> needle), colour sequence, stops, trims, time estimate. Not a machine file."},
     "svg": {"label": "SVG (editable vector)", "implemented": True, "stitches": False, "colors": True, "objects": True,
             "note": "Vector shapes in millimetres with colours, one group per embroidery object (stitch type/angle/density stored as data- attributes) plus an optional stitch-preview layer. "
                     "It is NOT a machine file. Use it for exchange with vector tools (Inkscape/Ink-Stitch, CorelDRAW, Wilcom 'import graphic' where supported)."},
@@ -49,17 +56,30 @@ def thread_sequence(objects: List[dict]) -> List[str]:
     return seq
 
 
-def build_pattern(design: dict) -> "pe.EmbPattern":
+NEEDLE_FORMATS = ("tbf", "u01")
+
+
+def build_pattern(design: dict, fmt: str = "dst") -> "pe.EmbPattern":
     machine = machine_of(design)
     objs = design.get("objects", [])
     stream = compile_stream(objs, machine)
     pat = pe.EmbPattern()
     for c in thread_sequence(objs):
-        pat.add_thread({"color": int(c.lstrip("#"), 16), "description": c, "catalog_number": ""})
+        pat.add_thread({"color": int(c.lstrip("#"), 16), "description": "", "catalog_number": ""})
+        pat.threadlist[-1].catalog_number = ""  # (pyembroidery turns an empty value into None -> "None" in the header)
+        pat.threadlist[-1].description = ""
     pat.extras["name"] = (design.get("name") or "design")[:16]
+    plan = needle_plan(objs, machine)
+    block = 0
+    use_needles = fmt in NEEDLE_FORMATS
+    if use_needles and plan:
+        pat.add_command(pe.encode_thread_change(pe.NEEDLE_SET, None, plan[0]["needle"]))
     last = (0, 0)
     for x, y, cmd in stream:
-        X, Y = int(round(x * 10)), -int(round(y * 10))  # 0.1 mm units; flip Y: design space is y-down, machine formats are y-up
+        # 0.1 mm units. Design space is y-down, and so is pyembroidery's pattern space: its writers convert to each
+        # format's own axis (DST is y-up; DstWriter negates y). Negating here as well stored every design upside down
+        # and mirrored top-to-bottom (seen in third-party DST viewers).
+        X, Y = int(round(x * 10)), int(round(y * 10))
         if cmd == STITCH:
             pat.add_stitch_absolute(pe.STITCH, X, Y)
         elif cmd == JUMP:
@@ -67,20 +87,89 @@ def build_pattern(design: dict) -> "pe.EmbPattern":
         elif cmd == TRIM:
             pat.add_stitch_absolute(pe.TRIM, X, Y)
         elif cmd == COLOR_CHANGE:
-            pat.add_stitch_absolute(pe.COLOR_CHANGE, X, Y)
+            block += 1
+            if use_needles and block < len(plan):
+                pat.add_command(pe.encode_thread_change(pe.NEEDLE_SET, None, plan[block]["needle"]))
+            else:
+                pat.add_stitch_absolute(pe.COLOR_CHANGE, X, Y)
+        elif cmd == STOP:
+            pat.add_stitch_absolute(pe.STOP, X, Y)
         elif cmd == END:
             pat.add_stitch_absolute(pe.END, X, Y)
         last = (X, Y)
     return pat
 
 
+def _dst_colour_header_fits(pat) -> bool:
+    """Standard DST header text is ~125 bytes; each thread adds 'TC:#rrggbb,,\\r' (13 bytes). Keep a safety margin
+    below the fixed 512-byte header."""
+    return 0 < len(pat.threadlist) and 130 + 13 * len(pat.threadlist) <= 480
+
+
 def export_machine(design: dict, fmt: str) -> bytes:
-    pat = build_pattern(design)
+    pat = build_pattern(design, fmt)
+    settings = {"encode": True, "tie_on": False, "tie_off": False, "explicit_trim": True}
+    if fmt == "dst" and _dst_colour_header_fits(pat):
+        # DST has no colour table. The extended header lists the threads as "TC:#rrggbb,," lines after the standard
+        # fields (which keep their positions, so machines read the header as before); viewers that know the extension
+        # show the real thread colours instead of their default palette. Only written when it fits in the 512 bytes.
+        settings["extended header"] = True
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "out." + fmt)
-        pe.write(pat, path)
+        # the compiler already produced the exact command stream: stop pyembroidery from re-encoding/re-tying it
+        pe.write(pat, path, settings)
         with open(path, "rb") as f:
             return f.read()
+
+
+def reread(data: bytes, fmt: str) -> dict:
+    """Read an exported file back with pyembroidery (independent of our writer path) and count what is in it."""
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, "x." + fmt)
+        with open(p, "wb") as fh:
+            fh.write(data)
+        pat = pe.read(p)
+    if pat is None:
+        return {"readable": False}
+    cnt = {k: 0 for k in ("stitches", "jumps", "trims", "colorChanges", "stops", "needleSets")}
+    for s_ in pat.stitches:
+        c = s_[2] & pe.COMMAND_MASK
+        if c == pe.STITCH:
+            cnt["stitches"] += 1
+        elif c == pe.JUMP:
+            cnt["jumps"] += 1
+        elif c == pe.TRIM:
+            cnt["trims"] += 1
+        elif c == pe.COLOR_CHANGE:
+            cnt["colorChanges"] += 1
+        elif c == pe.STOP:
+            cnt["stops"] += 1
+        elif c == pe.NEEDLE_SET:
+            cnt["needleSets"] += 1
+    b = pat.bounds()
+    cnt.update({"readable": True, "threads": len(pat.threadlist), "widthMm": round((b[2] - b[0]) / 10, 1), "heightMm": round((b[3] - b[1]) / 10, 1)})
+    return cnt
+
+
+def worksheet_html(design: dict) -> str:
+    from html import escape as h
+    m = machine_of(design)
+    st = design_stats(design)
+    rows = "".join(
+        f"<tr><td>{i + 1}</td><td><span class=sw style='background:{b['color']}'></span> {b['color']}</td><td><b>{b['needle']}</b></td><td>{b['stitches']:,}</td></tr>"
+        for i, b in enumerate(st["needlePlan"]))
+    return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>{h(design.get('name', 'design'))} - production worksheet</title>
+<style>body{{font:13px system-ui,sans-serif;margin:24px;color:#111}}table{{border-collapse:collapse;margin:8px 0 16px}}td,th{{border:1px solid #ccc;padding:4px 10px;text-align:left}}
+.sw{{display:inline-block;width:14px;height:14px;border:1px solid #888;vertical-align:middle}}small{{color:#555}}</style></head><body>
+<h2>{h(design.get('name', 'design'))} &mdash; production worksheet</h2>
+<table><tr><th>Size</th><td>{st['widthMm']} x {st['heightMm']} mm</td><th>Stitches</th><td>{st['stitches']:,}</td></tr>
+<tr><th>Colour blocks</th><td>{len(st['needlePlan'])} ({st['threadColors']} colours, {st['needlesUsed']} needles)</td><th>Colour changes / stops</th><td>{st['colorChanges']} / {st['stops']}</td></tr>
+<tr><th>Trims / jumps</th><td>{st['trims']} / {st['jumps']}</td><th>Machine</th><td>{h(str(m['name']))} &middot; {m['needles']} needles &middot; {st['heads']} head(s) &middot; {m['speedSpm']} spm</td></tr>
+<tr><th>Est. time / piece</th><td>{st['estMinutes']} min</td><th>Est. pieces/hour</th><td>{st['piecesPerHour']} (all heads)</td></tr>
+<tr><th>Est. top thread</th><td>{st['estThreadM']} m</td><th>Hoop / max field</th><td>{m['hoopWidth']} x {m['hoopHeight']} / {m['maxWidth']} x {m['maxHeight']} mm</td></tr></table>
+<h3>Needle plan (sewing order)</h3><table><tr><th>#</th><th>Thread colour (screen)</th><th>Needle</th><th>Stitches</th></tr>{rows}</table>
+<small>{h(st['estimateNote'])}<br>Colours are screen colours from the photo: match them to your thread brand chart before production. DST carries no colours;
+program the needle sequence above on the machine. Applique objects add machine stops (place fabric, then continue).</small></body></html>"""
 
 
 # --------------------------------------------------------------------------- independent DST verifier

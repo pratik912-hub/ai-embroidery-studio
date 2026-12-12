@@ -10,11 +10,11 @@ import Inspector from './components/Inspector'
 import LayerList from './components/LayerList'
 import PatternPanel from './components/PatternPanel'
 import ThreadsPanel from './components/ThreadsPanel'
-import ToolBar from './components/ToolBar'
+import ToolBar, { KEYTOOL } from './components/ToolBar'
 import TopBar from './components/TopBar'
-import { Tool } from './types'
-
-const KEYTOOL: Record<string, Tool> = { v: 'select', m: 'move', r: 'rotate', s: 'resize', h: 'pan', d: 'shape', p: 'path', a: 'add', g: 'digitize' }
+import MenuBar, { saveProject } from './components/MenuBar'
+import SequencePanel from './components/SequencePanel'
+import { AboutDialog, MachineDialog, ShortcutsDialog } from './components/MoreDialogs'
 const AUTOSAVE = 'aes.autosave.v1'
 
 export default function App() {
@@ -34,8 +34,9 @@ export default function App() {
     } catch { /* ignore */ }
   }, [])
 
-  // keep stitches in sync with objects
-  useEffect(() => { useStore.getState().syncStitches() }, [objects])
+  // keep stitches in sync with objects (debounced: node dragging commits on every mouse move)
+  useEffect(() => { const t = setTimeout(() => useStore.getState().syncStitches(), 90); return () => clearTimeout(t) }, [objects])
+  useEffect(() => { api.fabrics().then(f => useStore.setState({ fabrics: f })).catch(() => {}) }, [])
   const machine = useStore(s => s.design.machine)
   useEffect(() => { useStore.getState().runCheck() }, [machine])
 
@@ -57,8 +58,15 @@ export default function App() {
       if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); st.redo(); return }
       if (mod && e.key.toLowerCase() === 'd') { e.preventDefault(); if (st.selection.length) st.duplicate(st.selection); return }
       if (mod && e.key.toLowerCase() === 'a') { e.preventDefault(); st.select(st.design.objects.map(o => o.id)); return }
-      if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); api.saveProject(st.design.name || 'Untitled', st.projectJSON()).then(() => { useStore.setState({ dirty: false }); st.notify('Saved', 'ok') }).catch(er => st.notify(er.message, 'error')); return }
+      if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); saveProject(); return }
+      if (mod && e.key.toLowerCase() === 'c') { e.preventDefault(); st.copy(); return }
+      if (mod && e.key.toLowerCase() === 'x') { e.preventDefault(); st.copy(true); return }
+      if (mod && e.key.toLowerCase() === 'v') { e.preventDefault(); st.paste(); return }
+      if (mod && e.key.toLowerCase() === 'g') { e.preventDefault(); e.shiftKey ? st.ungroup(st.selection) : st.group(st.selection); return }
       if (mod) return
+      if (e.key === '+' || e.key === '=') { st.set({ view: { ...st.view, zoom: Math.min(200, st.view.zoom * 1.25) } }); return }
+      if (e.key === '-') { st.set({ view: { ...st.view, zoom: Math.max(0.3, st.view.zoom / 1.25) } }); return }
+      if (e.key.toLowerCase() === 'f' && !e.altKey) { window.dispatchEvent(new Event('aes-fit')); return }
       if (e.key === 'Delete' || e.key === 'Backspace') { if (st.selection.length) { e.preventDefault(); st.deleteObjects(st.selection) } return }
       if (e.key === 'Escape') { st.select([]); st.set({ tool: 'select' }); return }
       if (e.key.startsWith('Arrow') && st.selection.length) {
@@ -77,6 +85,7 @@ export default function App() {
 
   return (
     <div className="app">
+      <MenuBar />
       <TopBar />
       <div className="main">
         <div className="left">
@@ -90,12 +99,13 @@ export default function App() {
         </div>
         <div className="right">
           <div className="tabs">
-            {([['inspector', 'Inspector'], ['assistant', 'AI Assistant'], ['pattern', 'Pattern'], ['threads', 'Threads & fabric']] as const).map(([k, l]) => (
+            {([['inspector', 'Properties'], ['sequence', 'Sequence'], ['assistant', 'Assistant'], ['pattern', 'Pattern'], ['threads', 'Threads & fabric']] as const).map(([k, l]) => (
               <button key={k} className={rightTab === k ? 'on' : ''} onClick={() => useStore.setState({ rightTab: k })}>{l}</button>
             ))}
           </div>
           <div className="tabbody">
             {rightTab === 'inspector' && <Inspector />}
+            {rightTab === 'sequence' && <SequencePanel />}
             {rightTab === 'assistant' && <AssistantPanel />}
             {rightTab === 'pattern' && <PatternPanel />}
             {rightTab === 'threads' && <ThreadsPanel />}
@@ -106,6 +116,9 @@ export default function App() {
       {dialog === 'digitize' && <DigitizeDialog />}
       {dialog === 'export' && <ExportDialog />}
       {dialog === 'open' && <OpenDialog />}
+      {dialog === 'machine' && <MachineDialog />}
+      {dialog === 'shortcuts' && <ShortcutsDialog />}
+      {dialog === 'about' && <AboutDialog />}
       {busy && <div className="busy"><div className="spinner" />{busy}</div>}
       {toast && <div className={'toast ' + toast.kind}>{toast.msg}</div>}
     </div>

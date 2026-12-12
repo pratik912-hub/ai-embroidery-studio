@@ -2,53 +2,70 @@ import { TEMPLATES } from '../geometry'
 import { useStore } from '../store'
 import { Tool } from '../types'
 
-const TOOLS: { id: Tool; icon: string; label: string; key: string }[] = [
-  { id: 'select', icon: '➤', label: 'Selection', key: 'V' },
-  { id: 'move', icon: '✥', label: 'Move', key: 'M' },
-  { id: 'rotate', icon: '⟳', label: 'Rotate', key: 'R' },
-  { id: 'resize', icon: '⤢', label: 'Resize', key: 'S' },
-  { id: 'pan', icon: '✋', label: 'Pan (or hold Space / middle mouse)', key: 'H' },
-  { id: 'shape', icon: '◧', label: 'Draw shape (rectangle / ellipse / polygon)', key: 'D' },
-  { id: 'path', icon: '〰', label: 'Create path (open line / satin column)', key: 'P' },
-  { id: 'add', icon: '❀', label: 'Add object from shape library', key: 'A' },
-  { id: 'digitize', icon: '✎', label: 'Manual digitizing (click points)', key: 'G' },
+export const TOOLS: { id: Tool; icon: string; label: string; key: string; group: string; hint: string }[] = [
+  { id: 'select', icon: '➤', label: 'Select', key: 'V', group: 'Edit', hint: 'Click / drag-box to select. Drag to move; handles resize and rotate. Shift adds to the selection.' },
+  { id: 'reshape', icon: '◇', label: 'Reshape', key: 'N', group: 'Edit', hint: 'Drag outline nodes, the green ENTRY / red EXIT points and the stitch-angle handle of the selected object.' },
+  { id: 'nodes', icon: '⋄', label: 'Node editing', key: 'E', group: 'Edit', hint: 'Click an edge to insert a node; Alt+click or right-click a node to delete it; drag nodes to move them.' },
+  { id: 'freehand', icon: '✎', label: 'Freehand digitizing', key: 'B', group: 'Digitize', hint: 'Press and drag. Ending near the start makes a closed fill; otherwise a running line.' },
+  { id: 'outline', icon: '◯', label: 'Outline digitizing', key: 'O', group: 'Digitize', hint: 'Click points around a shape; it is stitched as an outline (running or triple run). Enter / double-click to finish.' },
+  { id: 'satin', icon: '▥', label: 'Satin column', key: 'C', group: 'Digitize', hint: 'Click points along the centre of a column; width is set in the options. Enter / double-click to finish.' },
+  { id: 'tatami', icon: '▦', label: 'Tatami fill', key: 'T', group: 'Digitize', hint: 'Click the boundary of an area (closes automatically). Enter / double-click / click the first point to finish.' },
+  { id: 'running', icon: '⋯', label: 'Running stitch', key: 'R', group: 'Digitize', hint: 'Click points of an open line stitched as a running stitch.' },
+  { id: 'manual', icon: '⁘', label: 'Manual stitch', key: 'M', group: 'Digitize', hint: 'Every click is one needle penetration (exact stitch placement).' },
+  { id: 'motif', icon: '❦', label: 'Motif run', key: 'I', group: 'Digitize', hint: 'Click a path; a small stitched motif is repeated along it (choose the motif in the options).' },
+  { id: 'applique', icon: '▣', label: 'Applique', key: 'A', group: 'Digitize', hint: 'Click the boundary of the applique fabric: placement run → stop → tack-down → stop → satin cover.' },
+  { id: 'branch', icon: '⑂', label: 'Branching', key: 'Y', group: 'Object', hint: 'Select 2+ objects, then click where stitching should start: they are sequenced nearest-first with chained entry/exit points and grouped.' },
+  { id: 'knife', icon: '✂', label: 'Split object (knife)', key: 'X', group: 'Object', hint: 'Select one closed object, then drag a cutting line across it.' },
+  { id: 'measure', icon: '📏', label: 'Measure', key: 'Q', group: 'View', hint: 'Drag to measure distance (mm) and angle.' },
+  { id: 'zoom', icon: '🔍', label: 'Zoom', key: 'Z', group: 'View', hint: 'Click to zoom in, Alt/right-click to zoom out, drag a box to zoom to it. Wheel zooms everywhere.' },
+  { id: 'pan', icon: '✋', label: 'Pan', key: 'H', group: 'View', hint: 'Drag to pan (or hold Space / middle mouse in any tool).' },
+  { id: 'shape', icon: '◧', label: 'Draw shape', key: 'D', group: 'Extra', hint: 'Rectangle / ellipse / polygon as a filled object.' },
+  { id: 'add', icon: '❀', label: 'Shape library', key: 'L', group: 'Extra', hint: 'Click the canvas to place a library shape.' },
 ]
+export const KEYTOOL: Record<string, Tool> = Object.fromEntries(TOOLS.map(t => [t.key.toLowerCase(), t.id]))
+export const MOTIFS = ['vine', 'diamond', 'leaf', 'zigzag', 'loop']
 
 export default function ToolBar() {
-  const { tool, shapeMode, digitizeMode, digitizeSmooth, pathStitch, template } = useStore()
+  const { tool, shapeMode, template, motifName, motifSize, columnWidth, outlineStitch, selection } = useStore()
   const st = useStore.getState()
+  const cur = TOOLS.find(t => t.id === tool)
+  let lastGroup = ''
   return (
     <div className="toolcol">
-      {TOOLS.map(t => (
-        <button key={t.id} className={'tool' + (tool === t.id ? ' on' : '')} title={`${t.label} [${t.key}]`} onClick={() => st.set({ tool: t.id })}>{t.icon}</button>
-      ))}
+      <div className="toolgrid">
+        {TOOLS.map(t => {
+          const sep = t.group !== lastGroup
+          lastGroup = t.group
+          return (
+            <span key={t.id} className="toolwrap">
+              {sep && <span className="toolgroup">{t.group}</span>}
+              <button className={'tool' + (tool === t.id ? ' on' : '')} title={`${t.label} [${t.key}]\n${t.hint}`} onClick={() => st.set({ tool: t.id })}>{t.icon}</button>
+            </span>
+          )
+        })}
+      </div>
       <div className="tool-options">
+        {cur && <><b>{cur.label}</b><small>{cur.hint}</small></>}
         {tool === 'shape' && (
-          <>
-            <b>Shape</b>
-            {(['rect', 'ellipse', 'polygon'] as const).map(m => <button key={m} className={'chip' + (shapeMode === m ? ' on' : '')} onClick={() => st.set({ shapeMode: m })}>{m}</button>)}
-          </>
+          <div className="chips">{(['rect', 'ellipse', 'polygon'] as const).map(m => <button key={m} className={'chip' + (shapeMode === m ? ' on' : '')} onClick={() => st.set({ shapeMode: m })}>{m}</button>)}</div>
         )}
-        {tool === 'path' && (
-          <>
-            <b>Path stitch</b>
-            {(['satin', 'running', 'zigzag'] as const).map(m => <button key={m} className={'chip' + (pathStitch === m ? ' on' : '')} onClick={() => st.set({ pathStitch: m })}>{m}</button>)}
-          </>
+        {tool === 'satin' && (
+          <label className="opt">Column width <input type="number" min={0.8} max={10} step={0.1} value={columnWidth} onChange={e => st.set({ columnWidth: Math.max(0.8, Math.min(10, +e.target.value || 2.5)) })} /> mm</label>
         )}
-        {tool === 'digitize' && (
+        {tool === 'outline' && (
+          <div className="chips">{(['running', 'triple'] as const).map(m => <button key={m} className={'chip' + (outlineStitch === m ? ' on' : '')} onClick={() => st.set({ outlineStitch: m })}>{m === 'triple' ? 'triple run' : 'running'}</button>)}</div>
+        )}
+        {tool === 'motif' && (
           <>
-            <b>Digitize as</b>
-            {([['fill', 'Fill'], ['column', 'Satin column'], ['run', 'Run line']] as const).map(([m, l]) => <button key={m} className={'chip' + (digitizeMode === m ? ' on' : '')} onClick={() => st.set({ digitizeMode: m })}>{l}</button>)}
-            <label className="chk"><input type="checkbox" checked={digitizeSmooth} onChange={e => st.set({ digitizeSmooth: e.target.checked })} /> Smooth curve</label>
+            <div className="chips">{MOTIFS.map(m => <button key={m} className={'chip' + (motifName === m ? ' on' : '')} onClick={() => st.set({ motifName: m })}>{m}</button>)}</div>
+            <label className="opt">Repeat <input type="number" min={1} max={20} step={0.5} value={motifSize} onChange={e => st.set({ motifSize: Math.max(1, Math.min(20, +e.target.value || 3)) })} /> mm</label>
           </>
         )}
         {tool === 'add' && (
-          <>
-            <b>Shape library</b>
-            {Object.keys(TEMPLATES).map(m => <button key={m} className={'chip' + (template === m ? ' on' : '')} onClick={() => st.set({ template: m })}>{m}</button>)}
-            <small>Click the canvas to place.</small>
-          </>
+          <div className="chips">{Object.keys(TEMPLATES).map(m => <button key={m} className={'chip' + (template === m ? ' on' : '')} onClick={() => st.set({ template: m })}>{m}</button>)}</div>
         )}
+        {tool === 'branch' && <small className={selection.length >= 2 ? 'ok-text' : 'warn-text'}>{selection.length} selected {selection.length >= 2 ? '→ click the start point' : '(select 2+ first)'}</small>}
+        {tool === 'knife' && <small className={selection.length === 1 ? 'ok-text' : 'warn-text'}>{selection.length === 1 ? 'Drag a line across the object' : 'Select exactly one closed object'}</small>}
       </div>
     </div>
   )

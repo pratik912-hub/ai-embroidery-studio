@@ -16,7 +16,7 @@ const load = <T,>(k: string, d: T): T => { try { const v = localStorage.getItem(
 const save = (k: string, v: unknown) => { try { localStorage.setItem(k, JSON.stringify(v)) } catch { /* ignore */ } }
 
 export default function ThreadsPanel() {
-  const { design, selection, check, stitches } = useStore()
+  const { design, selection, check, stitches, fabrics: serverFabrics } = useStore()
   const st = useStore.getState()
   const [fabrics, setFabrics] = useState<Fabric[]>(() => load('aes.fabrics', DEFAULT_FABRICS))
   const [palettes, setPalettes] = useState<Record<string, string[]>>(() => load('aes.palettes', { 'My palette': [] }))
@@ -34,15 +34,9 @@ export default function ThreadsPanel() {
   const recolorAll = (from: string, to: string) => st.applyOps([{ kind: 'set', ids: design.objects.filter(o => o.color.toLowerCase() === from).map(o => o.id), props: { color: to } }])
   const setFab = (f: Fabric[]) => { setFabrics(f); save('aes.fabrics', f) }
   const updFab = (p: Partial<Fabric>) => setFab(fabrics.map(f => (f.name === fab.name ? { ...f, ...p } : f)))
-  const applyFab = () => {
-    const isFill = (t: string) => t === 'satin' || t === 'tatami' || t === 'fishbone'
-    const ids = design.objects.filter(o => isFill(o.stitchType)).map(o => o.id)
-    st.applyOps([
-      { kind: 'set', ids, props: { density: fab.density } },
-      { kind: 'set', ids: design.objects.filter(o => o.stitchType === 'satin' || o.stitchType === 'fishbone').map(o => o.id), props: { pullComp: fab.pullComp } },
-      { kind: 'set', ids: design.objects.filter(o => o.stitchType === 'tatami').map(o => o.id), props: { stitchLength: fab.stitchLength } },
-    ], `Applied "${fab.name}" preset to ${ids.length} objects`)
-  }
+  // A fabric re-derives per-object parameters (spacing, pull comp, underlay, length) from each object's own geometry,
+  // so objects never all get one identical setting. Server-side profiles live in engine/autoparams.py (FABRICS).
+  const applyFab = () => st.autoParams()
   const reduce = async () => {
     const d = st.design
     try {
@@ -93,16 +87,17 @@ export default function ThreadsPanel() {
         <button className="btn sm" disabled={!check} onClick={() => st.commit(d => ({ ...d, machine: { ...d.machine, threadColors: (check?.stats.colors || []).slice(0, d.machine.needles) } }))}>Load design colours onto needles</button>
         {check && check.stats.threadColors > design.machine.needles && <div className="warn-text small">⚠ {check.stats.threadColors} colours but {design.machine.needles} needles.</div>}
       </Section>
-      <Section title="Fabric presets">
-        <div className="warn-box">Presets are editable starting points. They have <b>not</b> been validated by professional embroidery testing: always run a test stitch-out on the real fabric.</div>
-        <Row label="Fabric"><select value={fab.name} onChange={e => st.commit(d => ({ ...d, fabric: e.target.value }))}>{fabrics.map(f => <option key={f.name}>{f.name}</option>)}</select></Row>
-        <Row label="Row spacing"><Num value={fab.density} step={0.01} min={0.2} max={1} suffix="mm" onCommit={v => updFab({ density: v })} /></Row>
-        <Row label="Pull comp."><Num value={fab.pullComp} step={0.05} min={0} max={1} suffix="mm" onCommit={v => updFab({ pullComp: v })} /></Row>
-        <Row label="Fill st. length"><Num value={fab.stitchLength} step={0.1} min={1} max={8} suffix="mm" onCommit={v => updFab({ stitchLength: v })} /></Row>
+      <Section title="Fabric profile">
+        <div className="warn-box">Profiles are editable starting points, <b>not</b> validated by professional stitch-outs: always run a test on the real fabric.</div>
+        <Row label="Fabric"><select value={design.fabric} onChange={e => st.commit(d => ({ ...d, fabric: e.target.value }))}>{(Object.keys(serverFabrics).length ? Object.keys(serverFabrics) : [design.fabric]).map(n => <option key={n}>{n}</option>)}</select></Row>
+        {serverFabrics[design.fabric] && (
+          <div className="small muted">{serverFabrics[design.fabric].note}<br />
+            spacing ×{serverFabrics[design.fabric].spacing} · pull comp ×{serverFabrics[design.fabric].pull} · stitch length ×{serverFabrics[design.fabric].length} · underlay: {serverFabrics[design.fabric].underlay}</div>
+        )}
+        <div className="muted tiny">Applied per object: each object's spacing, underlay, pull compensation and length are re-derived from its own width/shape with these multipliers (engine/autoparams.py), so objects do not all get one identical setting.</div>
         <div className="row">
-          <button className="btn sm primary" onClick={applyFab} disabled={!design.objects.length}>Apply to all objects</button>
-          <button className="btn sm" onClick={() => { const n = prompt('Preset name'); if (n && !fabrics.some(f => f.name === n)) { setFab([...fabrics, { ...fab, name: n }]); st.commit(d => ({ ...d, fabric: n })) } }}>Save as new</button>
-          <button className="btn sm" onClick={() => setFab(DEFAULT_FABRICS)}>Reset</button>
+          <button className="btn sm primary" onClick={applyFab} disabled={!design.objects.length}>Re-derive all objects for this fabric</button>
+          <button className="btn sm" disabled={!selection.length} onClick={() => st.autoParams(selection)}>Only selection</button>
         </div>
       </Section>
     </div>

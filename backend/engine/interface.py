@@ -25,8 +25,8 @@ class BuiltinEngine(EmbroideryEngine):
     name = "builtin"
 
     def available(self):
-        return {"name": self.name, "available": True, "stitchTypes": ["running", "satin", "tatami", "fishbone", "zigzag"],
-                "notes": "Basic scanline/column generators + pyembroidery writers. Not a professional digitizing engine."}
+        return {"name": self.name, "available": True, "stitchTypes": ["running", "triple", "satin", "tatami", "fishbone", "radial", "zigzag", "motif", "manual", "applique"],
+                "notes": "Built-in generators (turning/split satin, band-network satin with branching, radial satin, fishbone, tatami with edge travel + pull comp, run, triple, motif, manual, applique; 7 underlay types; tie-in/off) + pyembroidery writers. Rule-based; not validated on a physical machine."}
 
     def generate(self, obj):
         return comp.get_stitches(obj)

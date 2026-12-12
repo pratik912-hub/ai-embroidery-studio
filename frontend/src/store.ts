@@ -1,20 +1,27 @@
 import { create } from 'zustand'
 import { api, DigitizeParams, DigitizeResult } from './api'
 import { bboxOfObjects, defaultObject, IDENT, newId, Xf, xfObject, xfStitches } from './geometry'
-import { Analysis, CheckResult, Design, EmbObject, Machine, Op, StitchData, Tool } from './types'
+import { Analysis, CheckResult, Design, EmbObject, Evaluation, Machine, Op, Pt, StitchData, Tool } from './types'
 
 export const DEFAULT_MACHINE: Machine = {
   name: 'Generic multi-needle machine (editable)', manufacturer: 'Generic', hoopWidth: 200, hoopHeight: 200, maxWidth: 180, maxHeight: 180, needles: 15,
   threadColors: [], format: 'dst', maxStitchLength: 12.1, maxStitches: 150000, maxJumps: 60, maxTrims: 60, trimDistance: 8, speedSpm: 600,
+  minStitchLength: 0.3, heads: 1, tieIn: true, tieOff: true, trimAtColorChange: true, needleMap: {},
+}
+export const MACHINE_PRESETS: Record<string, Partial<Machine>> = {
+  'Generic single-head, 15 needles': { name: 'Generic single-head 15-needle', heads: 1, needles: 15, hoopWidth: 200, hoopHeight: 200, maxWidth: 180, maxHeight: 180, speedSpm: 800 },
+  'Generic multi-head, 12 heads x 9 needles': { name: 'Generic 12-head 9-needle', heads: 12, needles: 9, hoopWidth: 400, hoopHeight: 400, maxWidth: 380, maxHeight: 380, speedSpm: 700, format: 'dst' },
+  'Generic multi-head, 6 heads x 12 needles': { name: 'Generic 6-head 12-needle', heads: 6, needles: 12, hoopWidth: 350, hoopHeight: 350, maxWidth: 330, maxHeight: 330, speedSpm: 750, format: 'dst' },
+  'Generic single-needle (home)': { name: 'Generic single-needle', heads: 1, needles: 1, hoopWidth: 130, hoopHeight: 180, maxWidth: 126, maxHeight: 176, speedSpm: 600, format: 'pes' },
 }
 export const emptyDesign = (): Design => ({ name: 'Untitled', objects: [], machine: { ...DEFAULT_MACHINE }, reference: null, analysis: null, fabric: 'Cotton (medium)' })
 
-export const sigOf = (o: EmbObject) => JSON.stringify([o.points, o.closed, o.holes, o.stitchType, o.angle, o.density, o.underlay, o.stitchLength, o.strokeWidth, o.pullComp, o.followShape, o.fishboneSlant, o.satinSplit])
+export const sigOf = (o: EmbObject) => JSON.stringify([o.points, o.closed, o.holes, o.stitchType, o.angle, o.density, o.underlay, o.stitchLength, o.strokeWidth, o.pullComp, o.followShape, o.fishboneSlant, o.satinSplit, o.entry, o.exit, o.motif, o.motifSize, o.radialInner, o.longShort])
 
 export interface ViewState { zoom: number; cx: number; cy: number }
-export interface Show { reference: boolean; vectors: boolean; stitches: boolean; detection: boolean; grid: boolean; jumps: boolean; realistic: boolean }
+export interface Show { reference: boolean; vectors: boolean; stitches: boolean; detection: boolean; grid: boolean; jumps: boolean; realistic: boolean; directions: boolean; needles: boolean; entryExit: boolean; regions: boolean }
 export interface Sim { on: boolean; playing: boolean; pos: number; speed: number }
-export type RightTab = 'inspector' | 'assistant' | 'pattern' | 'threads'
+export type RightTab = 'inspector' | 'sequence' | 'assistant' | 'pattern' | 'threads'
 
 interface State {
   design: Design
@@ -44,6 +51,14 @@ interface State {
   template: string
   dirty: boolean
   lastCoalesce: { key: string; t: number } | null
+  clipboard: EmbObject[]
+  evaluation: Evaluation | null
+  measure: [Pt, Pt] | null
+  motifName: string
+  motifSize: number
+  columnWidth: number
+  outlineStitch: 'running' | 'triple'
+  fabrics: Record<string, any>
 
   set: (p: Partial<State>) => void
   notify: (msg: string, kind?: 'info' | 'error' | 'ok') => void
@@ -66,6 +81,15 @@ interface State {
   syncStitches: () => Promise<void>
   runCheck: () => Promise<void>
   fit: (w: number, h: number) => void
+  expandGroups: (ids: string[]) => string[]
+  copy: (cut?: boolean) => void
+  paste: () => void
+  group: (ids: string[]) => void
+  ungroup: (ids: string[]) => void
+  autoParams: (ids?: string[]) => Promise<void>
+  optimizeSequence: (ids?: string[]) => Promise<void>
+  branch: (ids: string[], start: Pt) => void
+  evaluate: () => Promise<void>
 }
 
 let inflight = new Set<string>()
@@ -75,9 +99,10 @@ export const useStore = create<State>((set, get) => ({
   design: emptyDesign(), selection: [], past: [], future: [], stitches: {}, stitchSig: {}, check: null,
   tool: 'select', shapeMode: 'rect', digitizeMode: 'fill', digitizeSmooth: true, pathStitch: 'satin',
   view: { zoom: 3, cx: 0, cy: 0 },
-  show: { reference: true, vectors: false, stitches: true, detection: false, grid: true, jumps: false, realistic: true },
+  show: { reference: true, vectors: false, stitches: true, detection: false, grid: true, jumps: false, realistic: true, directions: false, needles: false, entryExit: true, regions: false },
   compare: 'off', wipe: 0.5, sim: { on: false, playing: false, pos: 0, speed: 1 },
   soloId: null, dialog: null, rightTab: 'inspector', busy: null, toast: null, health: null, cursor: null, template: 'Petal', dirty: false, lastCoalesce: null,
+  clipboard: [], evaluation: null, measure: null, motifName: 'vine', motifSize: 3, columnWidth: 2.5, outlineStitch: 'triple', fabrics: {},
 
   set: p => set(p),
   notify: (msg, kind = 'info') => { set({ toast: { msg, kind } }); setTimeout(() => { if (get().toast?.msg === msg) set({ toast: null }) }, kind === 'error' ? 7000 : 3500) },
@@ -101,8 +126,9 @@ export const useStore = create<State>((set, get) => ({
     const nxt = s.future[0]
     set({ design: nxt, future: s.future.slice(1), past: [...s.past, s.design], selection: s.selection.filter(id => nxt.objects.some(o => o.id === id)), lastCoalesce: null, dirty: true })
   },
-  select: (ids, additive) => {
+  select: (ids0, additive) => {
     const s = get()
+    const ids = s.expandGroups(ids0)
     set({ selection: additive ? Array.from(new Set([...s.selection.filter(i => !ids.includes(i)), ...ids.filter(i => !s.selection.includes(i))])) : ids })
   },
   updateObjects: (ids, props, coalesce) => get().commit(d => ({ ...d, objects: d.objects.map(o => (ids.includes(o.id) ? { ...o, ...props } : o)) }), coalesce),
@@ -207,7 +233,7 @@ export const useStore = create<State>((set, get) => ({
   },
   newProject: () => {
     inflight = new Set()
-    set({ design: emptyDesign(), selection: [], past: [], future: [], stitches: {}, stitchSig: {}, check: null, soloId: null, sim: { on: false, playing: false, pos: 0, speed: 1 }, dirty: false, view: { zoom: 3, cx: 0, cy: 0 } })
+    set({ design: emptyDesign(), selection: [], past: [], future: [], stitches: {}, stitchSig: {}, check: null, soloId: null, evaluation: null, measure: null, sim: { on: false, playing: false, pos: 0, speed: 1 }, dirty: false, view: { zoom: 3, cx: 0, cy: 0 } })
   },
   projectJSON: () => ({ schema: 'ai-embroidery-studio/project', version: 1, savedAt: new Date().toISOString(), design: get().design }),
   loadProject: p => {
@@ -228,10 +254,10 @@ export const useStore = create<State>((set, get) => ({
       get().commit(d => ({
         ...d, name: d.objects.length ? d.name : name,
         objects: r.objects.map(o => defaultObject(o)),
-        reference: { dataUrl: r.reference.dataUrl, widthMm: r.reference.widthMm, heightMm: r.reference.heightMm, opacity: 0.55 },
+        reference: { dataUrl: r.reference.dataUrl, widthMm: r.reference.widthMm, heightMm: r.reference.heightMm, opacity: 0.55, originalId: r.reference.originalId, originalName: r.reference.originalName },
         analysis: { ...(r.analysis as Analysis), source: (r.source as any) },
       }))
-      set({ selection: [], stitches: {}, stitchSig: {}, show: { ...get().show, reference: true, stitches: true }, rightTab: 'inspector' })
+      set({ selection: [], stitches: {}, stitchSig: {}, evaluation: null, show: { ...get().show, reference: true, stitches: true }, rightTab: 'inspector' })
       get().notify(`${r.objects.length} objects created (${r.source}). Review and edit them.`, 'ok')
     } catch (e: any) {
       get().notify('Digitize failed: ' + e.message, 'error')
@@ -273,7 +299,7 @@ export const useStore = create<State>((set, get) => ({
     checkTimer = setTimeout(async () => {
       const d = get().design
       if (!d.objects.length) { set({ check: null }); return }
-      try { set({ check: await api.check({ name: d.name, objects: d.objects, machine: d.machine }) }) } catch { /* backend may be restarting */ }
+      try { set({ check: await api.check({ name: d.name, objects: d.objects, machine: d.machine, fabric: d.fabric } as any) }) } catch { /* backend may be restarting */ }
     }, 350)
   },
   fit: (w, h) => {
@@ -281,7 +307,104 @@ export const useStore = create<State>((set, get) => ({
     const mw = d.machine.hoopWidth, mh = d.machine.hoopHeight
     set({ view: { zoom: Math.max(0.5, Math.min((w - 90) / mw, (h - 90) / mh)), cx: 0, cy: 0 } })
   },
+  expandGroups: ids => {
+    const objs = get().design.objects
+    const groups = new Set(objs.filter(o => ids.includes(o.id) && o.group).map(o => o.group))
+    if (!groups.size) return ids
+    return Array.from(new Set([...ids, ...objs.filter(o => o.group && groups.has(o.group)).map(o => o.id)]))
+  },
+  copy: cut => {
+    const s = get()
+    const objs = s.design.objects.filter(o => s.selection.includes(o.id))
+    if (!objs.length) return
+    set({ clipboard: JSON.parse(JSON.stringify(objs)) })
+    if (cut) s.deleteObjects(objs.map(o => o.id))
+    s.notify(`${cut ? 'Cut' : 'Copied'} ${objs.length} object(s)`)
+  },
+  paste: () => {
+    const s = get()
+    if (!s.clipboard.length) return
+    const gmap: Record<string, string> = {}
+    const copies = s.clipboard.map(o => ({ ...o, id: newId(), name: o.name, group: o.group ? (gmap[o.group] ||= newId()) : null, locked: false,
+      points: o.points.map(p => [p[0] + 5, p[1] + 5] as Pt), holes: o.holes.map(h => h.map(p => [p[0] + 5, p[1] + 5] as Pt)),
+      entry: o.entry ? [o.entry[0] + 5, o.entry[1] + 5] as Pt : null, exit: o.exit ? [o.exit[0] + 5, o.exit[1] + 5] as Pt : null }))
+    s.addObjects(copies)
+    set({ clipboard: copies })
+  },
+  group: ids => {
+    if (ids.length < 2) return get().notify('Select at least two objects to group.', 'error')
+    const g = newId()
+    get().updateObjects(ids, { group: g })
+    get().notify(`Grouped ${ids.length} objects`, 'ok')
+  },
+  ungroup: ids => { get().updateObjects(ids, { group: null }); get().notify('Ungrouped', 'ok') },
+  autoParams: async ids => {
+    const s = get()
+    const target = ids && ids.length ? ids : s.design.objects.map(o => o.id)
+    try {
+      const r = await api.autoparams(s.design.objects.filter(o => target.includes(o.id)), s.design.fabric, target)
+      const byId = new Map(r.objects.map(o => [o.id, o]))
+      s.commit(d => ({ ...d, objects: d.objects.map(o => (byId.has(o.id) && !o.locked ? defaultObject({ ...o, ...byId.get(o.id)!, points: o.points, holes: o.holes }) : o)) }))
+      s.notify(`Auto parameters for "${s.design.fabric}" applied to ${target.length} object(s): per-object stitch type, spacing, underlay, pull comp.`, 'ok')
+    } catch (e: any) { s.notify('Auto parameters failed: ' + e.message, 'error') }
+  },
+  optimizeSequence: async () => {
+    const s = get()
+    try {
+      const r = await api.optimize({ objects: s.design.objects, machine: s.design.machine, entryExit: true })
+      const pos = new Map(r.order.map((id, i) => [id, i]))
+      s.commit(d => ({ ...d, objects: d.objects.map(o => ({ ...o, sequence: pos.get(o.id) ?? o.sequence, ...(r.entryExit[o.id] && !o.locked ? { entry: r.entryExit[o.id].entry, exit: r.entryExit[o.id].exit } : {}) })) }))
+      s.notify(`Sequence optimised + auto start/end: jumps ${r.before.jumps}→${r.after.jumps}, trims ${r.before.trims}→${r.after.trims}, colour changes ${r.before.colorChanges}→${r.after.colorChanges}`, 'ok')
+    } catch (e: any) { s.notify('Optimise failed: ' + e.message, 'error') }
+  },
+  branch: (ids, start) => {
+    const s = get()
+    const objs = s.design.objects.filter(o => ids.includes(o.id) && o.visible)
+    if (objs.length < 2) return s.notify('Branching: select 2 or more objects first, then click where the branch should start.', 'error')
+    // nearest-neighbour chain from the clicked start point; each object enters where the previous one left
+    const left = [...objs], chain: { o: EmbObject; entry: Pt; exit: Pt | null }[] = []
+    let p: Pt = start
+    while (left.length) {
+      let bi = 0, bd = Infinity
+      left.forEach((o, i) => { const q = nearestPoint(o, p); const d = Math.hypot(q[0] - p[0], q[1] - p[1]); if (d < bd) { bd = d; bi = i } })
+      const o = left.splice(bi, 1)[0]
+      const entry = nearestPoint(o, p)
+      chain.push({ o, entry, exit: null })
+      p = entry
+    }
+    for (let i = 0; i < chain.length - 1; i++) {
+      const nxt = chain[i + 1].o
+      let best: Pt = chain[i].o.points[0], bd = Infinity
+      for (const q of chain[i].o.points) for (const r of nxt.points) { const d = Math.hypot(q[0] - r[0], q[1] - r[1]); if (d < bd) { bd = d; best = q } }
+      chain[i].exit = best
+      chain[i + 1].entry = nearestPoint(nxt, best)
+    }
+    const g = newId()
+    const base = Math.min(...objs.map(o => o.sequence))
+    const order = sortedObjects(s.design).filter(o => !ids.includes(o.id))
+    const at = order.findIndex(o => o.sequence > base)
+    const ins = at < 0 ? order.length : at
+    const final = [...order.slice(0, ins).map(o => o.id), ...chain.map(c => c.o.id), ...order.slice(ins).map(o => o.id)]
+    const pos = new Map(final.map((id, i) => [id, i]))
+    const info = new Map(chain.map(c => [c.o.id, c]))
+    s.commit(d => ({ ...d, objects: d.objects.map(o => (info.has(o.id) ? { ...o, group: g, entry: info.get(o.id)!.entry, exit: info.get(o.id)!.exit, sequence: pos.get(o.id)! } : { ...o, sequence: pos.get(o.id) ?? o.sequence })) }))
+    s.notify(`Branched ${chain.length} objects: sequenced from the start point, entry/exit chained, grouped.`, 'ok')
+  },
+  evaluate: async () => {
+    const s = get()
+    const d = s.design
+    if (!d.objects.length) return s.notify('Nothing to evaluate yet.', 'error')
+    set({ busy: 'Evaluating: rendering stitches and comparing with the reference photo…' })
+    try { set({ evaluation: await api.evaluate({ name: d.name, objects: d.objects, machine: d.machine, reference: d.reference, fabric: d.fabric }) }) } catch (e: any) { s.notify('Evaluation failed: ' + e.message, 'error') }
+    finally { set({ busy: null }) }
+  },
 }))
+
+function nearestPoint(o: EmbObject, p: Pt): Pt {
+  let best: Pt = o.points[0], bd = Infinity
+  for (const q of o.points) { const d = Math.hypot(q[0] - p[0], q[1] - p[1]); if (d < bd) { bd = d; best = q } }
+  return best
+}
 
 export const sortedObjects = (d: Design) => [...d.objects].sort((a, b) => a.sequence - b.sequence)
 export { IDENT }

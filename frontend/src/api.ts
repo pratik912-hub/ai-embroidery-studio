@@ -1,4 +1,4 @@
-import { CheckResult, Design, EmbObject, Machine, P3 } from './types'
+import { CheckResult, Design, EmbObject, Evaluation, Machine, StitchData } from './types'
 
 async function j<T>(r: Response): Promise<T> {
   if (!r.ok) {
@@ -10,10 +10,10 @@ async function j<T>(r: Response): Promise<T> {
 }
 const post = <T,>(url: string, body: unknown) => fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then(r => j<T>(r))
 
-export interface DigitizeParams { targetWidthMm: number; maxColors: number; minObjectMm2: number; removeBackground: 'auto' | 'off'; detail: number; crop?: number[] }
+export interface DigitizeParams { targetWidthMm: number; maxColors: number; minObjectMm2: number; removeBackground: 'auto' | 'off'; detail: number; crop?: number[]; fabric?: string }
 export interface DigitizeResult {
   source: string; objects: EmbObject[]
-  reference: { dataUrl: string; widthMm: number; heightMm: number }
+  reference: { dataUrl: string; widthMm: number; heightMm: number; originalId?: string; originalName?: string }
   analysis: any
 }
 export const api = {
@@ -26,7 +26,12 @@ export const api = {
     return fetch('/api/digitize', { method: 'POST', body: f }).then(r => j<DigitizeResult>(r))
   },
   digitizeSample: (p: DigitizeParams) => post<DigitizeResult>('/api/digitize-sample', p),
-  stitch: (objects: EmbObject[]) => post<{ results: Record<string, { underlay: P3[]; top: P3[]; count: number; length: number; error?: string }> }>('/api/stitch', { objects }),
+  stitch: (objects: EmbObject[]) => post<{ results: Record<string, StitchData> }>('/api/stitch', { objects }),
+  evaluate: (design: any) => post<Evaluation>('/api/evaluate', design),
+  autoparams: (objects: EmbObject[], fabric: string, ids?: string[]) => post<{ objects: EmbObject[] }>('/api/autoparams', { objects, fabric, ids }),
+  fabrics: () => fetch('/api/fabrics').then(r => j<Record<string, any>>(r)),
+  optimize: (design: any) => post<{ order: string[]; entryExit: Record<string, { entry: [number, number] | null; exit: [number, number] | null }>; before: any; after: any }>('/api/optimize', design),
+  splitLine: (object: EmbObject, line: [number, number][]) => post<{ parts: { points: [number, number][]; holes: [number, number][][] }[] }>('/api/split-line', { object, line }),
   check: (design: Pick<Design, 'objects' | 'machine'> & { name?: string }) => post<CheckResult>('/api/check', design),
   recommend: (obj: EmbObject) => post<{ stitchType: string; reason: string; params: Record<string, any> }>('/api/recommend', obj),
   split: (obj: EmbObject) => post<{ parts: [number, number][][] }>('/api/split', obj),

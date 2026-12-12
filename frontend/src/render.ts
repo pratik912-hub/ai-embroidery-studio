@@ -16,7 +16,7 @@ export function getImage(url: string, onLoad: () => void): HTMLImageElement | nu
 }
 
 export interface Viewport { x: number; y: number; w: number; h: number }
-export interface Draft { kind: 'rect' | 'ellipse' | 'poly' | 'path'; pts: Pt[]; cursor?: Pt | null; closed?: boolean }
+export interface Draft { kind: 'rect' | 'ellipse' | 'poly' | 'path' | 'line'; pts: Pt[]; cursor?: Pt | null; closed?: boolean; manual?: boolean }
 export interface RenderState {
   w: number; h: number; dpr: number
   view: ViewState; design: Design; stitches: Record<string, StitchData>
@@ -29,6 +29,20 @@ export interface RenderState {
   selBox: BBox | null
   hover: string | null
   rotation?: number
+  editId?: string | null
+  tool?: string
+  measure?: [Pt, Pt] | null
+}
+
+const ANGLED = new Set(['tatami', 'fishbone', 'zigzag'])
+/** Stitch-angle handle of an object (reshape tool), or null when the angle is not used (turning satin, runs...). */
+export function angleHandle(o: EmbObject, zoom: number): { center: Pt; handle: Pt } | null {
+  const uses = o.closed && (ANGLED.has(o.stitchType) || (o.stitchType === 'satin' && o.followShape === false))
+  if (!uses) return null
+  const b = bboxOfObjects([o])
+  const R = Math.max(Math.min(Math.min(b.w, b.h) * 0.45, 25), 26 / zoom)
+  const a = (o.angle * Math.PI) / 180
+  return { center: [b.cx, b.cy], handle: [b.cx + Math.cos(a) * R, b.cy - Math.sin(a) * R] }
 }
 
 export const HANDLE = 7
@@ -347,14 +361,130 @@ function drawDraft(ctx: CanvasRenderingContext2D, s: RenderState) {
   ctx.beginPath()
   if (d.kind === 'rect' && d.pts.length === 2) { const [a, b] = d.pts; ctx.rect(a[0], a[1], b[0] - a[0], b[1] - a[1]) }
   else if (d.kind === 'ellipse' && d.pts.length === 2) { const [a, b] = d.pts; ctx.ellipse((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, Math.abs(b[0] - a[0]) / 2, Math.abs(b[1] - a[1]) / 2, 0, 0, Math.PI * 2) }
+  else if (d.kind === 'line') { pathOf(ctx, d.pts, false); ctx.strokeStyle = '#e5484d'; ctx.lineWidth = 2 / z; ctx.stroke(); ctx.setLineDash([]); return }
   else {
     const pts = d.cursor ? [...d.pts, d.cursor] : d.pts
-    pathOf(ctx, pts, false)
+    pathOf(ctx, pts, !!d.closed && pts.length > 2)
   }
   ctx.fill(); ctx.stroke(); ctx.setLineDash([])
   if (d.kind === 'poly' || d.kind === 'path') {
     d.pts.forEach((p, i) => { ctx.beginPath(); ctx.arc(p[0], p[1], (i === 0 ? 4.5 : 3) / z, 0, Math.PI * 2); ctx.fillStyle = i === 0 ? '#e5484d' : '#fff'; ctx.fill(); ctx.stroke() })
   }
+}
+
+function arrow(ctx: CanvasRenderingContext2D, c: Pt, a: number, L: number, z: number, col: string) {
+  const dx = Math.cos(a) * L, dy = -Math.sin(a) * L
+  ctx.beginPath(); ctx.moveTo(c[0] - dx, c[1] - dy); ctx.lineTo(c[0] + dx, c[1] + dy)
+  const hx = c[0] + dx, hy = c[1] + dy, h = 5 / z, ang = Math.atan2(dy, dx)
+  ctx.moveTo(hx, hy); ctx.lineTo(hx - Math.cos(ang - 0.45) * h, hy - Math.sin(ang - 0.45) * h)
+  ctx.moveTo(hx, hy); ctx.lineTo(hx - Math.cos(ang + 0.45) * h, hy - Math.sin(ang + 0.45) * h)
+  ctx.strokeStyle = 'rgba(255,255,255,0.9)'; ctx.lineWidth = 3.2 / z; ctx.stroke()
+  ctx.strokeStyle = col; ctx.lineWidth = 1.5 / z; ctx.stroke()
+}
+
+/** Stitch direction indicators: fixed-angle objects get an arrow, turning satin/fishbone get arrows sampled from real stitches. */
+function drawDirections(ctx: CanvasRenderingContext2D, s: RenderState) {
+  const z = s.view.zoom
+  for (const o of s.design.objects) {
+    if (!o.visible || (s.soloId && s.soloId !== o.id) || !o.closed) continue
+    const b = bboxOfObjects([o])
+    if (Math.max(b.w, b.h) * z < 14) continue
+    const L = Math.min(Math.max(Math.min(b.w, b.h) * 0.3, 8 / z), 30 / z)
+    if (ANGLED.has(o.stitchType) || (o.stitchType === 'satin' && o.followShape === false)) {
+      arrow(ctx, [b.cx, b.cy], (o.angle * Math.PI) / 180, L, z, '#7c3aed')
+      if (o.stitchType === 'fishbone') { ctx.fillStyle = '#7c3aed'; ctx.font = `${10 / z}px sans-serif`; ctx.fillText('vein', b.cx + 3 / z, b.cy - 3 / z) }
+    } else if (o.stitchType === 'satin' || o.stitchType === 'fishbone') {
+      const st = s.stitches[o.id]
+      if (!st) continue
+      const t = st.top, step = Math.max(2, Math.floor(t.length / 6))
+      for (let i = 1; i < t.length; i += step) {
+        const a = t[i - 1], c = t[i]
+        if (c[2] === 1) continue
+        const ang = Math.atan2(-(c[1] - a[1]), c[0] - a[0])
+        arrow(ctx, [(a[0] + c[0]) / 2, (a[1] + c[1]) / 2], ang, Math.min(Math.hypot(c[0] - a[0], c[1] - a[1]) / 2, L), z, '#7c3aed')
+      }
+    }
+  }
+}
+
+/** Needle penetrations: one dot per stitch point (only when zoomed in enough to see individual stitches). */
+function drawNeedles(ctx: CanvasRenderingContext2D, s: RenderState) {
+  const z = s.view.zoom
+  if (z < 7) return
+  const r = Math.max(0.06, 1.3 / z)
+  ctx.fillStyle = 'rgba(10,10,10,0.75)'
+  for (const o of s.design.objects) {
+    if (!o.visible || (s.soloId && s.soloId !== o.id)) continue
+    const st = s.stitches[o.id]
+    if (!st) continue
+    ctx.beginPath()
+    for (const p of st.top) { ctx.moveTo(p[0] + r, p[1]); ctx.arc(p[0], p[1], r, 0, Math.PI * 2) }
+    ctx.fill()
+  }
+}
+
+function marker(ctx: CanvasRenderingContext2D, p: Pt, z: number, col: string, label: string, fixed: boolean) {
+  ctx.beginPath(); ctx.arc(p[0], p[1], 5 / z, 0, Math.PI * 2)
+  ctx.fillStyle = fixed ? col : '#fff'; ctx.fill(); ctx.strokeStyle = col; ctx.lineWidth = 2 / z; ctx.stroke()
+  ctx.fillStyle = col; ctx.font = `bold ${9 / z}px sans-serif`; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillText(label, p[0] + 7 / z, p[1])
+}
+
+/** Entry (green) and exit (red) of selected objects; filled = set explicitly, hollow = where the generator starts/ends. */
+function drawEntryExit(ctx: CanvasRenderingContext2D, s: RenderState) {
+  const z = s.view.zoom
+  for (const o of s.design.objects) {
+    if (!o.visible || !s.selection.includes(o.id)) continue
+    const st = s.stitches[o.id]
+    const en = o.entry ?? st?.entry, ex = o.exit ?? st?.exit
+    if (en) marker(ctx, en as Pt, z, '#16a34a', 'IN', !!o.entry)
+    if (ex) marker(ctx, ex as Pt, z, '#dc2626', 'OUT', !!o.exit)
+  }
+}
+
+function drawEdit(ctx: CanvasRenderingContext2D, s: RenderState) {
+  const o = s.design.objects.find(x => x.id === s.editId)
+  if (!o) return
+  const z = s.view.zoom
+  const rings = [o.points, ...(o.closed ? o.holes : [])]
+  ctx.lineWidth = 1.2 / z
+  for (const r of rings) {
+    ctx.beginPath(); pathOf(ctx, r, o.closed); ctx.strokeStyle = '#1d6fe8'; ctx.stroke()
+    for (const p of r) { ctx.beginPath(); ctx.rect(p[0] - 3 / z, p[1] - 3 / z, 6 / z, 6 / z); ctx.fillStyle = '#fff'; ctx.fill(); ctx.strokeStyle = '#1d6fe8'; ctx.stroke() }
+  }
+  if (s.tool === 'reshape') {
+    const ah = angleHandle(o, z)
+    if (ah) {
+      ctx.beginPath(); ctx.moveTo(ah.center[0], ah.center[1]); ctx.lineTo(ah.handle[0], ah.handle[1]); ctx.strokeStyle = '#7c3aed'; ctx.lineWidth = 1.5 / z; ctx.stroke()
+      ctx.beginPath(); ctx.arc(ah.handle[0], ah.handle[1], 5 / z, 0, Math.PI * 2); ctx.fillStyle = '#7c3aed'; ctx.fill()
+      ctx.fillStyle = '#7c3aed'; ctx.font = `${10 / z}px sans-serif`; ctx.fillText(`${Math.round(o.angle)}°`, ah.handle[0] + 7 / z, ah.handle[1])
+    }
+  }
+}
+
+function drawRegions(ctx: CanvasRenderingContext2D, s: RenderState) {
+  const regs = s.design.analysis?.regions || []
+  const z = s.view.zoom
+  regs.forEach((r, i) => {
+    const [x0, y0, x1, y1] = r.bboxMm
+    ctx.setLineDash([6 / z, 4 / z]); ctx.strokeStyle = '#0ea5e9'; ctx.lineWidth = 1.5 / z; ctx.strokeRect(x0, y0, x1 - x0, y1 - y0); ctx.setLineDash([])
+    ctx.fillStyle = '#0ea5e9'; ctx.font = `bold ${10 / z}px sans-serif`; ctx.textAlign = 'left'; ctx.textBaseline = 'bottom'
+    ctx.fillText(`${r.label || 'region'} ${i + 1}${r.objectCount ? ` · ${r.objectCount} obj` : ''}`, x0, y0 - 2 / z)
+  })
+}
+
+function drawMeasure(ctx: CanvasRenderingContext2D, s: RenderState) {
+  if (!s.measure) return
+  const [a, b] = s.measure, z = s.view.zoom
+  const d = Math.hypot(b[0] - a[0], b[1] - a[1])
+  if (d * z < 2) return
+  const ang = ((Math.atan2(-(b[1] - a[1]), b[0] - a[0]) * 180) / Math.PI + 360) % 360
+  ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.strokeStyle = '#f59e0b'; ctx.lineWidth = 2 / z; ctx.stroke()
+  for (const p of [a, b]) { ctx.beginPath(); ctx.arc(p[0], p[1], 3 / z, 0, Math.PI * 2); ctx.fillStyle = '#f59e0b'; ctx.fill() }
+  const t = `${d.toFixed(2)} mm · ${ang.toFixed(1)}° · Δx ${(b[0] - a[0]).toFixed(1)} Δy ${(b[1] - a[1]).toFixed(1)}`
+  ctx.font = `bold ${11 / z}px sans-serif`
+  const tw = ctx.measureText(t).width
+  ctx.fillStyle = 'rgba(17,24,39,0.85)'; ctx.fillRect(b[0] + 6 / z, b[1] - 9 / z, tw + 8 / z, 16 / z)
+  ctx.fillStyle = '#fff'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillText(t, b[0] + 10 / z, b[1] - 1 / z)
 }
 
 function niceStep(minMm: number) {
@@ -410,9 +540,15 @@ export function render(canvas: HTMLCanvasElement, s: RenderState, redraw: () => 
     if (s.show.reference && s.compare === 'off') drawReference(ctx, s, refAlpha, redraw)
     drawGenerated(ctx, s)
     drawHoopFrame(ctx, s)
+    if (s.show.regions) drawRegions(ctx, s)
     if (s.show.detection) drawDetection(ctx, s)
+    if (s.show.needles && !s.simOn) drawNeedles(ctx, s)
+    if (s.show.directions && !s.simOn) drawDirections(ctx, s)
     drawSelection(ctx, s)
+    if (s.show.entryExit && !s.simOn) drawEntryExit(ctx, s)
+    drawEdit(ctx, s)
     drawDraft(ctx, s)
+    drawMeasure(ctx, s)
   }
   const sceneReference = (vp: Viewport) => {
     setWorld(ctx, s, vp)

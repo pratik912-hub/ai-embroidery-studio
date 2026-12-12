@@ -33,31 +33,17 @@ def angle_diff(a: float, b: float) -> float:
     return min(d, 180 - d)
 
 
-def recommend_stitch(obj: dict) -> dict:
-    """Rule-based stitch recommendation (not an AI model)."""
-    m = shape_metrics(obj) if obj.get("closed", True) else None
-    if not obj.get("closed", True):
-        sw = float(obj.get("strokeWidth", 2))
-        if sw < 1.2:
-            return {"stitchType": "running", "reason": "Open thin path: a running stitch follows it cleanly.", "params": {"stitchLength": 2.5}}
-        return {"stitchType": "satin", "reason": f"Open path with {sw:.1f} mm stroke width: satin column along the path.",
-                "params": {"density": 0.4, "underlay": "center" if sw > 2.5 else "none"}}
-    if m is None:
-        return {"stitchType": "running", "reason": "Geometry too small/degenerate for fills; use a running stitch outline.", "params": {}}
-    w = m["meanWidth"]
-    if w < 1.2:
-        return {"stitchType": "running", "reason": f"Mean width {w:.1f} mm is too thin to satin/fill: use running stitch.", "params": {"stitchLength": 2.5}}
-    if 2.0 < w <= 14 and m["elongation"] >= 1.4 and obj.get("category") in ("petal", "leaf", "bud"):
-        return {"stitchType": "fishbone", "reason": f"Petal/leaf shape (~{w:.1f} mm wide, {m['elongation']:.1f}:1): fishbone (leaf) satin with a centre vein looks like hand-worked petals.",
-                "params": {"angle": round(m["longAxis"], 1), "underlay": "center" if w > 3 else "none", "density": 0.45}}
-    if w <= 6.5 and m["elongation"] >= 1.8:
-        return {"stitchType": "satin", "reason": f"Narrow elongated shape (~{w:.1f} mm wide, {m['elongation']:.1f}:1): satin gives a smooth, raised column.",
-                "params": {"angle": round((m["longAxis"] + 90) % 180, 1), "underlay": "center" if w > 2.5 else "none", "density": 0.4}}
-    if w <= 3.0:
-        return {"stitchType": "satin", "reason": f"Small shape (~{w:.1f} mm): satin is neater than a tatami fill.",
-                "params": {"angle": round((m["longAxis"] + 90) % 180, 1), "underlay": "none", "density": 0.4}}
-    return {"stitchType": "tatami", "reason": f"Wide area (~{w:.1f} mm mean width): too wide for satin (loose stitches); use tatami fill.",
-            "params": {"angle": round(m["longAxis"], 1) if m["elongation"] > 1.5 else 45, "underlay": "edge" if m["area"] > 30 else "none", "density": 0.4}}
+def recommend_stitch(obj: dict, fabric: Optional[str] = None) -> dict:
+    """Rule-based stitch recommendation (not an AI model). Uses the same digitizing rules as the pipeline
+    (engine/autoparams.py) so the checker never contradicts what auto-digitizing chose."""
+    from .autoparams import auto_params
+    keys = ("stitchType", "angle", "density", "underlay", "stitchLength", "strokeWidth", "pullComp", "followShape", "fishboneSlant", "satinSplit",
+            "radialInner", "longShort")
+    r = auto_params(dict(obj, meta=dict(obj.get("meta") or {})), fabric)
+    params = {k: r[k] for k in keys if k in r and k != "stitchType" and r.get(k) is not None}
+    reason = (r.get("meta") or {}).get("stitchReason") or "geometry too small/degenerate: running stitch"
+    unc = (r.get("meta") or {}).get("uncertain") or []
+    return {"stitchType": r.get("stitchType", "running"), "reason": reason + (f" (uncertain: {'; '.join(unc)})" if unc else ""), "params": params}
 
 
 def _name(o):
@@ -86,7 +72,7 @@ def check_design(design: dict) -> dict:
     if stats["stitches"] > machine["maxStitches"]:
         add("error", "stitchcount", "Excessive stitch count",
             f"{stats['stitches']:,} stitches exceeds the configured limit of {machine['maxStitches']:,}. Reduce density or design size.",
-            fix={"label": "Reduce density 20% (all fills)", "ops": [{"kind": "scaleProp", "prop": "density", "factor": 1.25, "types": ["tatami", "satin", "fishbone"]}]})
+            fix={"label": "Reduce density 20% (all fills)", "ops": [{"kind": "scaleProp", "prop": "density", "factor": 1.25, "types": ["tatami", "satin", "fishbone", "radial"]}]})
     # 3. colours
     if stats["threadColors"] > machine["needles"]:
         mapping = reduce_palette({c: sum(get_stitches(o)["count"] for o in objs if (o.get("color") or "").lower() == c) for c in stats["colors"]}, machine["needles"])
@@ -122,11 +108,11 @@ def check_design(design: dict) -> dict:
                 {"label": "Delete object", "ops": [{"kind": "delete", "ids": [o["id"]]}]})
         # density
         d = float(o.get("density", 0.4))
-        if o.get("stitchType") in ("satin", "tatami", "fishbone") and d < 0.3:
+        if o.get("stitchType") in ("satin", "tatami", "fishbone", "radial") and d < 0.3:
             add("warn", "dense", "Stitch density too high",
                 f"'{_name(o)}' row spacing {d:.2f} mm (<0.30) risks puckering and thread breaks.", [o["id"]],
                 {"label": "Set spacing 0.40 mm", "ops": [{"kind": "set", "ids": [o["id"]], "props": {"density": 0.4}}]})
-        elif o.get("stitchType") in ("satin", "tatami", "fishbone") and d > 0.8:
+        elif o.get("stitchType") in ("satin", "tatami", "fishbone", "radial") and d > 0.8:
             add("info", "sparse", "Stitch density very low", f"'{_name(o)}' row spacing {d:.2f} mm leaves visible gaps.", [o["id"]],
                 {"label": "Set spacing 0.45 mm", "ops": [{"kind": "set", "ids": [o["id"]], "props": {"density": 0.45}}]})
         # long stitches
@@ -150,22 +136,71 @@ def check_design(design: dict) -> dict:
                 f"'{_name(o)}' satin stitches run along its length; across the width is stronger and smoother.", [o["id"]],
                 {"label": f"Set angle {new_a}°", "ops": [{"kind": "set", "ids": [o["id"]], "props": {"angle": new_a}}]})
         # type recommendation
-        rec = recommend_stitch(o)
+        rec = recommend_stitch(o, design.get("fabric"))
         if closed and rec["stitchType"] != o.get("stitchType") and o.get("stitchType") in ("satin", "tatami") and r["count"] > 0:
-            if not (o.get("stitchType") == "satin" and rec["stitchType"] == "tatami" and longest <= 7.5):
+            if not (o.get("stitchType") == "satin" and rec["stitchType"] in ("tatami", "fishbone") and longest <= 7.5):
                 add("info", "stitchtype", "Suggested stitch type", f"'{_name(o)}': {rec['reason']}", [o["id"]],
                     {"label": f"Use {rec['stitchType']}", "ops": [{"kind": "set", "ids": [o["id"]], "props": {"stitchType": rec["stitchType"], **rec["params"]}}]})
         # underlay
-        if closed and m and o.get("stitchType") in ("satin", "tatami", "fishbone") and o.get("underlay", "none") == "none" and m["area"] > 40:
+        if closed and m and o.get("stitchType") in ("satin", "tatami", "fishbone", "radial") and o.get("underlay", "none") == "none" and m["area"] > 40 and m["meanWidth"] >= 2.5:
             add("info", "underlay", "Large area without underlay", f"'{_name(o)}' ({m['area']:.0f} mm²) usually needs edge/zigzag underlay for stability.", [o["id"]],
                 {"label": "Add edge underlay", "ops": [{"kind": "set", "ids": [o["id"]], "props": {"underlay": "edge"}}]})
+    # 5b. design-wide stitch checks
+    min_len = float(machine.get("minStitchLength", 0.3))
+    short_by_obj = {}
+    for o in ordered(objs):
+        if o.get("stitchType") in ("manual",):
+            continue
+        r = get_stitches(o)
+        pts = r["underlay"] + r["top"]
+        n_short = sum(1 for a, b in zip(pts, pts[1:]) if b[2] == 0 and 0.05 < math.hypot(b[0] - a[0], b[1] - a[1]) < min_len)
+        if n_short > max(8, 0.05 * max(r["count"], 1)):
+            short_by_obj[o["id"]] = n_short
+    if short_by_obj:
+        add("warn", "shortstitch", "Many very short stitches",
+            f"{len(short_by_obj)} object(s) have many stitches shorter than {min_len} mm (thread breaks, bird-nesting). Usually narrow satin ends: increase spacing or use running stitch for the thinnest parts.",
+            list(short_by_obj), None)
+    for o in ordered(objs):
+        if o.get("stitchType") == "satin" and o.get("closed", True):
+            m = shape_metrics(o)
+            if m and m["meanWidth"] > 10 and m["elongation"] < 3:
+                add("warn", "satinwidth", "Satin area too wide",
+                    f"'{_name(o)}' is ~{m['meanWidth']:.0f} mm wide; even split satin looks loose there. Tatami is the usual choice.", [o["id"]],
+                    {"label": "Use tatami", "ops": [{"kind": "set", "ids": [o["id"]], "props": {"stitchType": "tatami", "underlay": "edge+tatami", "density": 0.4}}]})
+        if o.get("stitchType") == "applique" and float(o.get("strokeWidth", 3)) < 2:
+            add("warn", "applique", "Applique cover too narrow", f"'{_name(o)}' cover satin is {float(o.get('strokeWidth', 3)):.1f} mm; 2.5-4 mm hides the raw fabric edge.", [o["id"]],
+                {"label": "Cover width 3 mm", "ops": [{"kind": "set", "ids": [o["id"]], "props": {"strokeWidth": 3.0}}]})
+    plan = stats.get("needlePlan", [])
+    by_needle = {}
+    for b in plan:
+        by_needle.setdefault(b["needle"], set()).add(b["color"])
+    shared = {n: c for n, c in by_needle.items() if len(c) > 1}
+    if shared:
+        add("warn", "needleshare", "Needle shared by several colours",
+            "Needle(s) " + ", ".join(str(n) for n in sorted(shared)) + " must be re-threaded during the run (more colours than needles, or a needle map conflict).")
+    unc = [o for o in objs if (o.get("meta") or {}).get("uncertain")]
+    if unc:
+        kinds = {}
+        for o in unc:
+            for u in o["meta"]["uncertain"]:
+                kinds[u] = kinds.get(u, 0) + 1
+        top = sorted(kinds.items(), key=lambda kv: -kv[1])[:3]
+        add("info", "uncertain", f"{len(unc)} object(s) need a designer's review",
+            "The photo cannot show everything: " + "; ".join(f"{k} ({v})" for k, v in top) + ". Select them and check stitch type/angle.",
+            [o["id"] for o in unc], {"label": "Select them", "ops": [{"kind": "select", "ids": [o["id"] for o in unc]}]})
     # 6. overlaps
-    filled = [o for o in ordered(objs) if o.get("closed", True) and o.get("stitchType") in ("satin", "tatami", "fishbone") and get_stitches(o)["count"]]
+    filled = [o for o in ordered(objs) if o.get("closed", True) and o.get("stitchType") in ("satin", "tatami", "fishbone", "radial") and get_stitches(o)["count"]]
     for a, b, area in overlap_pairs(filled, 1.0):
         small = min(a, b, key=lambda o: (build_geometry(o).area))
         smaller_area = build_geometry(small).area
         if area / max(smaller_area, 1e-6) < 0.1:
             continue
+        try:  # thin boundary strips are intentional (fills are grown ~0.25 mm under neighbours/outlines so no fabric shows)
+            inter = build_geometry(a).intersection(build_geometry(b))
+            if inter.length > 0 and 2 * inter.area / inter.length < 0.8:
+                continue
+        except Exception:
+            pass
         same = (a.get("color") or "").lower() == (b.get("color") or "").lower()
         order_ids = [o["id"] for o in ordered(objs)]
         fix = None

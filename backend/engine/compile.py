@@ -9,7 +9,7 @@ from typing import Dict, List
 
 from .stitches import generate_object_stitches
 
-STITCH, JUMP, TRIM, COLOR_CHANGE, END = 0, 1, 2, 3, 4
+STITCH, JUMP, TRIM, COLOR_CHANGE, END, STOP = 0, 1, 2, 3, 4, 5
 
 DEFAULT_MACHINE = {
     "name": "Generic multi-needle machine (editable)",
@@ -28,11 +28,18 @@ DEFAULT_MACHINE = {
     "maxTrims": 60,
     "trimDistance": 8.0,
     "speedSpm": 600,
+    "heads": 1,              # multi-head machines sew the same design on every head simultaneously
+    "tieIn": True,           # lock stitches after every jump/trim/colour change
+    "tieOff": True,          # lock stitches before every trim/colour change/end
+    "trimAtColorChange": True,
+    "needleMap": {},         # optional {"#rrggbb": needle_no}; unmapped colours get the next free needle
+    "connectStitch": 1.5,    # same-colour connections up to this length are stitched instead of jumped
 }
 
-_GEN_FIELDS = ("points", "closed", "holes", "stitchType", "angle", "density", "underlay", "stitchLength", "strokeWidth", "pullComp", "fishboneSlant", "followShape", "satinSplit")
+_GEN_FIELDS = ("points", "closed", "holes", "stitchType", "angle", "density", "underlay", "stitchLength", "strokeWidth", "pullComp", "fishboneSlant",
+               "followShape", "satinSplit", "entry", "exit", "motif", "motifSize", "radialInner", "longShort")
 _CACHE: "OrderedDict[str, dict]" = OrderedDict()
-_CACHE_MAX = 600
+_CACHE_MAX = 4000  # a large yoke has 1000+ objects: a smaller cache regenerated every object on each export/stats pass
 
 
 def machine_of(design: dict) -> dict:
@@ -75,50 +82,111 @@ def _add_stitch(stream, cur, x, y, max_len):
     stream.append([x, y, STITCH])
 
 
+def _unit(ax, ay, bx, by):
+    d = math.hypot(bx - ax, by - ay)
+    return ((bx - ax) / d, (by - ay) / d) if d > 1e-6 else (1.0, 0.0)
+
+
+def _tie(stream, x, y, ux, uy, size=0.5):
+    """Lock stitches: tiny back-and-forth along the stitch direction so the thread cannot pull out."""
+    stream.append([round(x + ux * size, 2), round(y + uy * size, 2), STITCH])
+    stream.append([round(x, 2), round(y, 2), STITCH])
+
+
+def needle_plan(objects: List[dict], machine: dict) -> List[dict]:
+    """Colour blocks in sewing order with the needle each one uses (explicit needleMap first, then next free needle)."""
+    nmap = {k.lower(): int(v) for k, v in (machine.get("needleMap") or {}).items()}
+    needles = int(machine.get("needles", 15)) or 1
+    used = set(nmap.values())
+    plan: List[dict] = []
+    for obj in ordered(objects):
+        r = get_stitches(obj)
+        if not r["count"]:
+            continue
+        c = (obj.get("color") or "#000000").lower()
+        if c not in nmap:
+            free = [n for n in range(1, needles + 1) if n not in used]
+            nmap[c] = free[0] if free else ((len(nmap) % needles) + 1)
+            used.add(nmap[c])
+        if plan and plan[-1]["color"] == c:
+            plan[-1]["stitches"] += r["count"]
+            plan[-1]["objects"].append(obj.get("id"))
+        else:
+            plan.append({"color": c, "needle": nmap[c], "stitches": r["count"], "objects": [obj.get("id")]})
+    return plan
+
+
 def compile_stream(objects: List[dict], machine: dict) -> List[List[float]]:
-    """Return [[x, y, cmd], ...]. Joins between objects become jump / trim / colour-change commands."""
+    """Return [[x, y, cmd], ...]. Joins between objects become jump / trim / colour-change commands; tie-in/tie-off lock
+    stitches are added around every thread cut; applique objects add machine STOPs between their phases."""
     stream: List[List[float]] = []
     cur = None
     cur_color = None
     trim_d = float(machine.get("trimDistance", 8.0))
+    tie_in, tie_off = bool(machine.get("tieIn", True)), bool(machine.get("tieOff", True))
+    max_len = float(machine.get("maxStitchLength", 12.1))
+    last_dir = (1.0, 0.0)
+    need_tie_in = True
+
+    def cut(cmd):
+        nonlocal need_tie_in
+        if tie_off and cur is not None and stream and stream[-1][2] == STITCH:
+            _tie(stream, cur[0], cur[1], -last_dir[0], -last_dir[1])
+        stream.append([cur[0], cur[1], cmd])
+        need_tie_in = True
+
     for obj in ordered(objects):
         res = get_stitches(obj)
         pts = res["underlay"] + res["top"]
         if not pts:
             continue
+        stops = {len(res["underlay"]) + i for i in (res.get("stops") or [])}
         color = (obj.get("color") or "#000000").lower()
         if cur_color is not None and color != cur_color:
-            stream.append([cur[0], cur[1], TRIM])
+            if machine.get("trimAtColorChange", True):
+                cut(TRIM)
+            elif tie_off:
+                _tie(stream, cur[0], cur[1], -last_dir[0], -last_dir[1])
             stream.append([cur[0], cur[1], COLOR_CHANGE])
+            need_tie_in = True
         elif cur is not None:
             d0 = math.hypot(pts[0][0] - cur[0], pts[0][1] - cur[1])
             if d0 > trim_d:
-                stream.append([cur[0], cur[1], TRIM])
+                cut(TRIM)
         cur_color = color
-        first = True
-        for x, y, f in pts:
-            if first:
-                if cur is None or math.hypot(x - cur[0], y - cur[1]) > 0.15:
-                    stream.append([x, y, JUMP])  # position (jump) then stitch from here
+        for k, (x, y, f) in enumerate(pts):
+            if k in stops:
+                cut(STOP)
+            if k == 0 or f == 1 or need_tie_in:
+                if cur is not None and k > 0 and f == 1 and math.hypot(x - cur[0], y - cur[1]) > trim_d:
+                    cut(TRIM)
+                gap = math.hypot(x - cur[0], y - cur[1]) if cur is not None else 1e9
+                if k == 0 and not need_tie_in and gap <= float(machine.get("connectStitch", 1.5)):
+                    pass  # short same-colour connection between neighbouring objects: one ordinary stitch, no jump
+                elif gap > 0.15:
+                    stream.append([x, y, JUMP])
                 stream.append([x, y, STITCH])
-                first = False
-            elif f == 1:
-                d = math.hypot(x - cur[0], y - cur[1])
-                if d > trim_d:
-                    stream.append([cur[0], cur[1], TRIM])
-                stream.append([x, y, JUMP])
-                stream.append([x, y, STITCH])
+                if need_tie_in and tie_in:
+                    nxt = next(((p[0], p[1]) for p in pts[k + 1:] if math.hypot(p[0] - x, p[1] - y) > 0.2), None)
+                    if nxt:
+                        u = _unit(x, y, nxt[0], nxt[1])
+                        _tie(stream, x, y, u[0], u[1], 0.4)
+                        _tie(stream, x, y, u[0], u[1], 0.4)
+                need_tie_in = False
             else:
-                _add_stitch(stream, cur, x, y, float(machine.get("maxStitchLength", 12.1)))
+                _add_stitch(stream, cur, x, y, max_len)
+                if math.hypot(x - cur[0], y - cur[1]) > 0.2:
+                    last_dir = _unit(cur[0], cur[1], x, y)
             cur = (x, y)
-        cur = (pts[-1][0], pts[-1][1])
     if cur is not None:
+        if tie_off and stream and stream[-1][2] == STITCH:
+            _tie(stream, cur[0], cur[1], -last_dir[0], -last_dir[1])
         stream.append([cur[0], cur[1], END])
     return stream
 
 
 def stream_stats(stream: List[List[float]], machine: dict) -> dict:
-    stitches = jumps = trims = changes = 0
+    stitches = jumps = trims = changes = stops = 0
     length = 0.0
     long_stitches = 0
     max_stitch = 0.0
@@ -138,8 +206,10 @@ def stream_stats(stream: List[List[float]], machine: dict) -> dict:
             trims += 1
         elif c == COLOR_CHANGE:
             changes += 1
+        elif c == STOP:
+            stops += 1
         prev = (x, y, c)
-    return {"stitches": stitches, "jumps": jumps, "trims": trims, "colorChanges": changes,
+    return {"stitches": stitches, "jumps": jumps, "trims": trims, "colorChanges": changes, "stops": stops,
             "stitchLengthTotalMm": round(length, 1), "maxStitchMm": round(max_stitch, 2), "longStitches": long_stitches}
 
 
@@ -163,7 +233,12 @@ def design_stats(design: dict) -> dict:
             colors.append(c)
     # --- ESTIMATES (clearly labelled in the UI) ---
     thread_m = s["stitchLengthTotalMm"] * 1.2 / 1000.0  # top thread only; +20% for fabric take-up
-    sec = s["stitches"] / max(machine.get("speedSpm", 600), 50) * 60 + s["colorChanges"] * 30 + s["trims"] * 6 + s["jumps"] * 0.5
+    # multi-needle machines change colour automatically (~5 s); a stop (applique) needs the operator (~45 s)
+    auto_cc = int(machine.get("needles", 1)) > 1
+    sec = (s["stitches"] / max(machine.get("speedSpm", 600), 50) * 60 + s["colorChanges"] * (5 if auto_cc else 30)
+           + s["stops"] * 45 + s["trims"] * 6 + s["jumps"] * 0.5)
+    heads = max(int(machine.get("heads", 1) or 1), 1)
+    plan = needle_plan(objs, machine)
     s.update({
         "objects": len([o for o in objs if get_stitches(o)["count"]]),
         "threadColors": len(colors),
@@ -174,6 +249,11 @@ def design_stats(design: dict) -> dict:
         "minY": round(min(ys), 2) if ys else 0, "maxY": round(max(ys), 2) if ys else 0,
         "estThreadM": round(thread_m, 1),
         "estMinutes": round(sec / 60.0, 1),
-        "estimateNote": "Estimates only: thread = stitch length x1.2 (top thread); time from machine speed + 30s/colour change + 6s/trim.",
+        "heads": heads,
+        "piecesPerHour": round(heads * 3600.0 / max(sec + 60, 1), 1),  # +60 s hooping per cycle
+        "needlePlan": [{k: v for k, v in b.items() if k != "objects"} for b in plan],
+        "needlesUsed": len({b["needle"] for b in plan}),
+        "estimateNote": "Estimates only: thread = stitch length x1.2 (top thread); time = stitches/speed + 5 s per automatic colour change "
+                        "(30 s on single-needle) + 45 s per stop + 6 s/trim; pieces/hour = heads x 3600 / (cycle + 60 s hooping).",
     })
     return s

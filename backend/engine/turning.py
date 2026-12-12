@@ -244,11 +244,14 @@ def turning_satin(obj: dict, geom) -> Optional[List[List[float]]]:
         a, b = sec[0] - n * pull, sec[1] + n * pull
         if np.linalg.norm(b - a) < 0.25:
             continue
-        p = a if k % 2 == 0 else b
-        q = b if k % 2 == 0 else a
+        p = a if k % 2 == 0 else b  # true zig-zag: one needle point per row, alternating sides
         pts.append([round(float(p[0]), 2), round(float(p[1]), 2), 0])
-        pts.append([round(float(q[0]), 2), round(float(q[1]), 2), 0])
+        last = (a, b, k)
         k += 1
+    if pts:
+        a, b, kk = last
+        q = b if kk % 2 == 0 else a
+        pts.append([round(float(q[0]), 2), round(float(q[1]), 2), 0])
     return split_long(pts, float(obj.get("satinSplit", 7.0))) if pts else None
 
 
@@ -297,8 +300,12 @@ def turning_fishbone(obj: dict, geom) -> Optional[List[List[float]]]:
             half.append([round(float(v[0]), 2), round(float(v[1]), 2), 0])
             half.append([round(float(e[0]), 2), round(float(e[1]), 2), 0])
         if half:
-            if out and math.hypot(half[0][0] - out[-1][0], half[0][1] - out[-1][1]) > 1.5:
-                half[0][2] = 1
+            if out:
+                # second half from the tip back to the base: the same stitch lines, but it starts where the first half
+                # ended (no tip -> base jump, which on a leaf is usually long enough to become a trim)
+                half = [[p[0], p[1], 0] for p in half[::-1]]
+                if math.hypot(half[0][0] - out[-1][0], half[0][1] - out[-1][1]) > 1.5:
+                    half[0][2] = 1
             out.extend(half)
     return split_long(out, float(obj.get("satinSplit", 7.0))) if out else None
 

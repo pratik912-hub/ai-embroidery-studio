@@ -42,7 +42,7 @@ export function DigitizeDialog() {
   const [err, setErr] = useState('')
   const close = () => st.set({ dialog: null })
   const pick = (f: File | null) => { setFile(f); setErr(''); setCrop(null); setPreview(f ? URL.createObjectURL(f) : null) }
-  const run = async () => { close(); await st.digitize(file, { ...p, crop: crop || undefined }) }
+  const run = async () => { close(); await st.digitize(file, { ...p, crop: crop || undefined, fabric: st.design.fabric }) }
   const frac = (e: React.PointerEvent): [number, number] => {
     const r = imgRef.current!.getBoundingClientRect()
     return [Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)), Math.max(0, Math.min(1, (e.clientY - r.top) / r.height))]
@@ -84,6 +84,12 @@ export function DigitizeDialog() {
         </div>
         <div>
           <Row label={crop ? 'Real width of crop' : 'Real width'} hint="Real-world width of the digitized area. All stitch rules use millimetres, so set this to the actual size."><Num value={p.targetWidthMm} step={5} min={10} max={600} digits={0} suffix="mm" onCommit={v => setP({ ...p, targetWidthMm: v })} /></Row>
+          <div className="sizepresets">
+            <span className="muted tiny">{crop ? 'Crop is' : 'Photo shows'}:</span>
+            {([['Booti / motif', 60], ['Blouse back', 240], ['Kurti yoke', 260], ['Kurti front panel', 420], ['Dupatta corner', 180]] as [string, number][]).map(([l, v]) =>
+              <button key={l} className={'mini' + (p.targetWidthMm === v ? ' on' : '')} title={`Set real width to ${v} mm (typical; measure your garment for exact size)`} onClick={() => setP({ ...p, targetWidthMm: v })}>{l} ~{v}</button>)}
+          </div>
+          <div className="muted tiny">Measure the real width with a tape if you can: a whole-garment photo shown at a small width makes every border and petal too thin, which merges them into flat blobs.</div>
           <Row label="Max colours"><Num value={p.maxColors} step={1} min={2} max={16} digits={0} onCommit={v => setP({ ...p, maxColors: v })} /></Row>
           <Row label="Detail" hint="Higher keeps more colour shades, thinner lines and smaller shapes"><input type="range" min={0} max={1} step={0.05} value={p.detail} onChange={e => setP({ ...p, detail: +e.target.value })} /><span className="muted">{Math.round(p.detail * 100)}%</span></Row>
           <Row label="Min. object"><Num value={p.minObjectMm2} step={0.5} min={0.2} max={100} suffix="mm²" onCommit={v => setP({ ...p, minObjectMm2: v })} /></Row>
@@ -117,7 +123,7 @@ export function ExportDialog() {
   const st = useStore.getState()
   const { design, check } = useStore()
   const [formats, setFormats] = useState<Record<string, any>>({})
-  const [fmt, setFmt] = useState(['dst', 'pes', 'exp', 'jef', 'vp3', 'svg'].includes(design.machine.format) ? design.machine.format : 'dst')
+  const [fmt, setFmt] = useState(['dst', 'tbf', 'u01', 'pes', 'exp', 'jef', 'vp3', 'svg'].includes(design.machine.format) ? design.machine.format : 'dst')
   const [result, setResult] = useState<any>(null)
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
@@ -141,7 +147,7 @@ export function ExportDialog() {
       }
     } catch (e: any) { setErr(e.message) } finally { setBusy(false) }
   }
-  const order = ['dst', 'svg', 'pes', 'exp', 'jef', 'vp3', 'emb', 'emd']
+  const order = ['dst', 'tbf', 'u01', 'pes', 'exp', 'jef', 'vp3', 'worksheet', 'svg', 'emb', 'emd']
   return (
     <Modal title="Export design" onClose={() => st.set({ dialog: null })} wide>
       <div className="dlg-grid">
@@ -164,7 +170,7 @@ export function ExportDialog() {
               {fmt === 'svg' && <label className="chk"><input type="checkbox" checked={includeStitches} onChange={e => setIncludeStitches(e.target.checked)} /> include stitch-preview layer</label>}
             </>
           ) : null}
-          <div className="muted small pad">Opening in Wilcom EmbroideryStudio: <b>DST</b> (or PES) opens as a stitch file; <b>SVG</b> carries the vector shapes. Native <b>EMB</b> cannot be generated here. Not tested against Wilcom by this app: please evaluate and report what you see.</div>
+          <div className="muted small pad">Opening in Wilcom EmbroideryStudio: <b>DST/TBF/U01</b> (or PES) open as stitch files; <b>SVG</b> carries the vector shapes. Native <b>EMB</b>/<b>EMD</b> cannot be generated (proprietary, no public specification): open the DST + SVG in EmbroideryStudio and <i>Save As .EMB</i> there. Not tested inside Wilcom by this app: please evaluate and report what you see.</div>
           {errors > 0 && <div className="warn-box">⚠ {errors} quality error(s) are present (e.g. hoop overflow or too many colours). Export still works; review the Quality panel.</div>}
         </div>
       </div>
@@ -176,6 +182,8 @@ export function ExportDialog() {
             <div className="small">Verification (file re-read independently): {result.verification.ok ? '✓ matches design' : '⚠ mismatch'} — {Object.entries(result.verification.reread).filter(([k]) => k !== 'header').map(([k, v]) => `${k}: ${v}`).join(' · ')}</div>
           )}
           {result.verification?.reread?.header && <div className="muted tiny">DST header: {result.verification.reread.header}</div>}
+          {result.verification?.decoder && <div className="muted tiny">Re-read with: {result.verification.decoder}{result.verification.note ? ' · ' + result.verification.note : ''}</div>}
+          {result.verification?.needlePlan && <div className="small">Needle plan: {result.verification.needlePlan.map((b: any, i: number) => <span key={i} className="np"><i className="sw" style={{ background: b.color }} />N{b.needle}</span>)}</div>}
           <div className="muted tiny">Design: {result.stats.stitches.toLocaleString()} stitches, {result.stats.threadColors} colours, {result.stats.widthMm}×{result.stats.heightMm} mm.</div>
         </div>
       )}

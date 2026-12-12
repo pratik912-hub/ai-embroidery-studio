@@ -19,6 +19,9 @@ export function ViewBar() {
       <T k="realistic" label="3D threads" title="Realistic thread rendering (each stitch drawn as a shaded thread, like TrueView). Off = thin stitch lines" />
       <T k="detection" label="Detected regions" title="Outline detected regions with category and confidence" />
       <T k="jumps" label="Jumps" title="Show jump / travel moves (red dashed)" />
+      <T k="directions" label="Directions" title="Stitch direction indicators (fixed angle arrows; turning satin sampled from the real stitches)" />
+      <T k="needles" label="Needle pts" title="Needle penetration points (visible when zoomed in)" />
+      <T k="entryExit" label="In/Out" title="Entry (green) and exit (red) points of selected objects" />
       <T k="grid" label="Grid" title="Show grid" />
       <span className="vsep" />
       {(['off', 'wipe', 'side'] as const).map(c => (
@@ -75,19 +78,25 @@ export function SimBar() {
 }
 
 export function StatusBar() {
-  const { cursor, tool, selection, health, busy, design, check } = useStore()
+  const { cursor, tool, selection, health, busy, design, check, view } = useStore()
   const issues = check?.issues || []
+  const st = check?.stats
+  const m = design.machine
+  const nWarn = issues.filter(i => i.severity !== 'info').length
   return (
     <div className="statusbar">
-      <span>{cursor ? `x ${cursor[0].toFixed(1)}  y ${cursor[1].toFixed(1)} mm` : 'x — y —'}</span>
-      <span>Tool: <b>{tool}</b></span>
-      <span>{selection.length} selected</span>
-      <span>{design.objects.length} objects</span>
+      <span title="Total stitches (compiled stream, incl. underlay and lock stitches)">Stitches <b>{st ? st.stitches.toLocaleString() : '—'}</b></span>
+      <span>Objects <b>{design.objects.length}</b>{selection.length ? ` (${selection.length} sel)` : ''}</span>
+      <span title={st?.colors.join(' ')}>Colours <b>{st ? st.threadColors : '—'}</b>{st && <span className="sbsw">{st.colors.slice(0, 12).map(c => <i key={c} className="sw" style={{ background: c }} />)}</span>}</span>
+      <span>Size <b>{st ? `${st.widthMm} × ${st.heightMm}` : '—'}</b> mm</span>
+      <span title={st?.estimateNote}>Time ≈ <b>{st ? st.estMinutes : '—'}</b> min{st?.piecesPerHour ? ` · ${st.piecesPerHour} pcs/h` : ''} <em>(est.)</em></span>
+      <span title="Machine profile (Machine menu)">Machine <b>{m.name}</b> · {m.needles}N × {m.heads ?? 1}H · {m.hoopWidth}×{m.hoopHeight}</span>
+      <span>Zoom <b>{Math.round((view.zoom / 3.78) * 100)}%</b></span>
       <span className="spacer" />
-      {issues.length > 0 && <span className={issues.some(i => i.severity === 'error') ? 'sb-err' : 'sb-warn'}>{issues.filter(i => i.severity !== 'info').length} warning(s)</span>}
-      <span title="How image analysis is done">Image analysis: <b>{health ? 'rule-based CV' : '…'}</b></span>
-      <span title="Assistant mode">Assistant: <b>{health ? health.assistant : '…'}</b></span>
-      <span className={health ? 'sb-ok' : 'sb-err'}>● backend {health ? 'online' : 'offline'}</span>
+      <span>{cursor ? `x ${cursor[0].toFixed(1)}  y ${cursor[1].toFixed(1)} mm` : 'x — y —'}</span>
+      <span>Tool <b>{tool}</b></span>
+      {nWarn > 0 && <span className={issues.some(i => i.severity === 'error') ? 'sb-err' : 'sb-warn'}>{nWarn} warning(s)</span>}
+      <span className={health ? 'sb-ok' : 'sb-err'} title={health ? `Image analysis: ${health.imageAnalysis}; assistant: ${health.assistant}` : ''}>● {health ? 'backend online' : 'backend offline'}</span>
       {busy && <span className="sb-busy">{busy}</span>}
     </div>
   )
