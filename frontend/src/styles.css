@@ -198,3 +198,8 @@ kbd { background: #f1f3f6; border: 1px solid #ccd2da; border-bottom-width: 2px; 
 
 .sizepresets { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin: 2px 0 6px; }
 .sizepresets .mini.on { outline: 1px solid var(--accent, #4f8cff); }
+.selfcheck { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 6px; }
+.selfcheck figure { margin: 4px 0; } .selfcheck figure img { max-width: 140px; border: 1px solid var(--line); }
+.selfcheck figure.evalimg img { max-width: 100%; }
+.selfcheck .mini { margin: 1px 2px; } .selfcheck .mini .sw { width: 9px; height: 9px; display: inline-block; margin-right: 3px; vertical-align: middle; }
+ul.tight { margin: 2px 0 4px 16px; padding: 0; }

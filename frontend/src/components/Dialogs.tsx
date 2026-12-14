@@ -93,6 +93,8 @@ export function DigitizeDialog() {
           <Row label="Max colours"><Num value={p.maxColors} step={1} min={2} max={16} digits={0} onCommit={v => setP({ ...p, maxColors: v })} /></Row>
           <Row label="Detail" hint="Higher keeps more colour shades, thinner lines and smaller shapes"><input type="range" min={0} max={1} step={0.05} value={p.detail} onChange={e => setP({ ...p, detail: +e.target.value })} /><span className="muted">{Math.round(p.detail * 100)}%</span></Row>
           <Row label="Min. object"><Num value={p.minObjectMm2} step={0.5} min={0.2} max={100} suffix="mm²" onCommit={v => setP({ ...p, minObjectMm2: v })} /></Row>
+          <Row label="AI elements" hint="Segment Anything (MobileSAM, runs on this computer): separates touching petals/leaves of one colour into their own objects. Adds ~10-25 s on a laptop CPU.">
+            <label className="chk"><input type="checkbox" checked={p.useSam !== false} onChange={e => setP({ ...p, useSam: e.target.checked })} /> separate touching elements (SAM)</label></Row>
           <Row label="Background"><select value={p.removeBackground} onChange={e => setP({ ...p, removeBackground: e.target.value as any })}><option value="auto">Auto-remove fabric</option><option value="off">Keep whole image</option></select></Row>
           <div className="note small">
             Detail pipeline: fabric &amp; folds are removed, each petal/bud becomes its own <b>fishbone (leaf satin)</b> object, kantha outlines / stems / border rows become <b>centre-line running stitch</b> paths, sequins become dots.

@@ -67,7 +67,8 @@ MAX_UPLOAD = 40 * 1024 * 1024
 
 @app.post("/api/digitize")
 async def digitize(file: UploadFile = File(...), targetWidthMm: float = Form(150), maxColors: int = Form(10), minObjectMm2: float = Form(1),
-                   removeBackground: str = Form("auto"), detail: float = Form(0.6), crop: str = Form(""), fabric: str = Form("")):
+                   removeBackground: str = Form("auto"), detail: float = Form(0.6), crop: str = Form(""), fabric: str = Form(""),
+                   useSam: str = Form("true")):
     data = await file.read()
     if not data:
         raise HTTPException(400, "Empty file")
@@ -81,7 +82,8 @@ async def digitize(file: UploadFile = File(...), targetWidthMm: float = Form(150
             fh.write(data)
     try:
         c = [float(v) for v in crop.split(",")] if crop else None
-        r = run_pipeline(data, crop=c, **_params(targetWidthMm, maxColors, minObjectMm2, removeBackground, detail, fabric or None))
+        r = run_pipeline(data, crop=c, use_sam=useSam.strip().lower() not in ("false", "0", "off", "no"),
+                         **_params(targetWidthMm, maxColors, minObjectMm2, removeBackground, detail, fabric or None))
         r["reference"]["originalId"] = os.path.basename(up)
         r["reference"]["originalName"] = file.filename
         r["reference"]["crop"] = c

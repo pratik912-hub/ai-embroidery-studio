@@ -15,6 +15,10 @@ if ($Rebuild -or -not (Test-Path 'frontend\dist')) {
     npm run build
     Pop-Location
 }
+# optional AI model for 'AI elements' (MobileSAM, ~44 MB, downloaded once; the app also works without it)
+if (-not (Test-Path 'backend\models\mobile_sam_image_encoder.onnx')) {
+    try { & $py -m pip install -q onnxruntime; & $py backend\tools\get_sam.py } catch { Write-Host 'SAM model not installed (optional)' }
+}
 $port = if ($env:PORT) { $env:PORT } else { '8000' }
 Write-Host "AI Embroidery Studio -> http://127.0.0.1:$port"
 & $py -m uvicorn main:app --app-dir backend --host 127.0.0.1 --port $port

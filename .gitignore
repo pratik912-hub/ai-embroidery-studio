@@ -16,3 +16,4 @@ data/projects/*.json
 .DS_Store
 data/test_photos/
 data/uploads/
+backend/models/*.onnx

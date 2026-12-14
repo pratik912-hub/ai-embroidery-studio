@@ -51,6 +51,13 @@ export interface Region { id: string | number; bboxMm: [number, number, number, 
 export interface Analysis {
   stages: StageInfo[]; palette: string[]; regionCount: number; segmentationPreview?: string; foregroundMask?: string
   summary: string; source: 'rule-based' | 'demo' | 'manual'; regions?: Region[]
+  selfCheck?: SelfCheck
+}
+
+export interface CheckSpot { bboxMm: [number, number, number, number]; areaMm2?: number; gapMm?: number; color?: string | null; objectIds?: string[] }
+export interface SelfCheck {
+  score: number; coveragePct: number; extraPct: number; thickMm2: number; breakCount: number; lineJoins?: number
+  missed: CheckSpot[]; extra: CheckSpot[]; thick: CheckSpot[]; breaks: CheckSpot[]; fixes: string[]; preview?: string
 }
 
 export interface Design {

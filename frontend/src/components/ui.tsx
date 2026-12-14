@@ -41,6 +41,6 @@ export function Section({ title, children, open = true, right }: { title: string
 
 export function Badge({ kind }: { kind: string }) {
   const k = kind === 'claude' ? 'ai' : kind
-  const label = kind === 'claude' ? 'Real AI (LLM)' : kind === 'rule-based' ? 'Rule-based' : kind === 'demo' ? 'Demo data' : kind === 'manual' ? 'Manual' : kind
+  const label = kind === 'claude' ? 'Real AI (LLM)' : kind === 'rule-based' ? 'Rule-based' : kind === 'demo' ? 'Demo data' : kind === 'manual' ? 'Manual' : kind === 'ai' ? 'AI model (SAM)' : kind
   return <span className={'badge ' + k}>{label}</span>
 }

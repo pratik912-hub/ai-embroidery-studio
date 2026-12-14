@@ -8,3 +8,4 @@ numpy
 scikit-image
 scipy
 pillow
+onnxruntime>=1.17       # MobileSAM (optional 'AI elements'; models via backend/tools/get_sam.py)

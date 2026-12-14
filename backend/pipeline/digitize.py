@@ -25,6 +25,7 @@ import numpy as np
 from scipy import ndimage
 from skimage.morphology import skeletonize
 
+from engine.autofix import auto_fix, drop_empty
 from engine.autoparams import choose_body, choose_dot, choose_line, fabric_profile
 from engine.compile import design_stats, get_stitches
 from engine.optimize import auto_entry_exit, optimize_order
@@ -34,10 +35,13 @@ from engine.stitches import build_geometry
 from .analyze import Stages, _data_url, chaikin, classify, decode_image, lab_to_hex, split_lobes, texture_orientation
 from .preprocess import LW, detect_embroidery, lab_float, lab_to_bgr
 from .regions import find_regions
+from .selfcheck import self_check
 
 MAX_SIDE = 1400
-MAX_SIDE_HI = 2400      # long side limit when the design is large in mm (see stage 2)
-MAX_PIXELS = 2.6e6      # pixel budget for that case (runtime)
+MAX_SIDE_HI = 2800      # long side limit when the design is large in mm (see stage 2)
+MAX_PIXELS = 3.6e6      # pixel budget for that case (runtime)
+TARGET_PX_MM = 7.0      # working resolution aimed for when the photo has the pixels
+DEBUG = None  # set to a dict to capture intermediate label maps (diagnosis only)
 FAST_ORDER_OBJECTS = 250  # above this, sequencing uses a fast greedy order (engine optimiser is O(n^2) in objects)
 MIN_SIDE = 1100  # small crops are upscaled so thin lines keep a few pixels of width
 FABRIC_LAB: list = []  # Lab centres of the fabric colours found by the fabric model (last run)
@@ -631,6 +635,110 @@ def trace_skeleton(mask: np.ndarray, min_len_px: float = 20, join_gap_px: float 
     return out
 
 
+def _end_tangent(p: np.ndarray, at_end: bool, arc: float) -> np.ndarray:
+    """Outward unit direction at one end of a polyline, measured over `arc` px of its length (robust to sparse points)."""
+    pts = p[::-1] if at_end else p
+    acc, q = 0.0, pts[min(1, len(pts) - 1)]
+    for a, b in zip(pts, pts[1:]):
+        acc += float(np.hypot(*(b - a)))
+        q = b
+        if acc >= arc:
+            break
+    v = pts[0] - q
+    return v / (np.linalg.norm(v) + 1e-9)
+
+
+def join_line_paths(paths: List[np.ndarray], widths: List[float], other: np.ndarray, px_mm: float,
+                    free_gap_mm: float = 1.5, cover_gap_mm: float = 6.0) -> Tuple[List[np.ndarray], List[float], int, List[List[np.ndarray]]]:
+    """Re-join the pieces of one thread's lines (pixel coordinates).
+
+    A stitched line is continuous; in a photo it breaks where another element covers it (a leaf over a stem, a flower over
+    a vine), where shine or a loose stitch hides a few millimetres, or where the colour segmentation drops a pixel run.
+    Two piece ends are joined when the gap continues both ends' directions (<= 35 deg each, ends facing each other within
+    50 deg), the pieces have similar widths (ratio <= 1.8), and the gap is either short (<= free_gap, and <= 2.5 x width)
+    or mostly (>= 60 %) covered by other embroidery (`other` mask), up to cover_gap. The bridge is a cubic curve that keeps
+    both tangents, so a curve stays a curve. Cheapest joins first; each end is joined at most once.
+    Returns (paths, widths, number of joins, bridges per path) - the bridges are hidden parts of the line, so they must
+    not decide whether the line is sewn under or over the fills (see set_layers)."""
+    H, W = other.shape
+    paths = [np.asarray(p, float) for p in paths]
+    widths = list(widths)
+    alive = [True] * len(paths)
+    bridges: List[List[np.ndarray]] = [[] for _ in paths]
+    cos35, cos50 = math.cos(math.radians(35)), math.cos(math.radians(50))
+    joins = 0
+
+    def length(p):
+        return float(np.hypot(*np.diff(p, axis=0).T).sum())
+
+    def covered(a, b):
+        n = max(int(np.hypot(*(b - a))), 2)
+        t = np.linspace(0.15, 0.85, n)[:, None]
+        q = a + (b - a) * t
+        xi = np.clip(np.round(q[:, 0]).astype(int), 0, W - 1)
+        yi = np.clip(np.round(q[:, 1]).astype(int), 0, H - 1)
+        return float(other[yi, xi].mean())
+
+    while True:
+        idx = [i for i in range(len(paths)) if alive[i] and len(paths[i]) >= 2]
+        if len(idx) < 2:
+            break
+        E = []  # (path, at_end, point, outward tangent)
+        for i in idx:
+            arc = max(1.5 * px_mm, 3.0 * widths[i])
+            E.append((i, False, paths[i][0], _end_tangent(paths[i], False, arc)))
+            E.append((i, True, paths[i][-1], _end_tangent(paths[i], True, arc)))
+        P = np.array([e[2] for e in E])
+        D = np.hypot(P[:, None, 0] - P[None, :, 0], P[:, None, 1] - P[None, :, 1])
+        best = None
+        for a, b in zip(*np.nonzero(np.triu(D <= cover_gap_mm * px_mm, 1))):
+            ia, fa, qa, da = E[a]
+            ib, fb, qb, db = E[b]
+            if ia == ib:
+                continue
+            wa, wb = max(widths[ia], 1.0), max(widths[ib], 1.0)
+            if max(wa, wb) / min(wa, wb) > 1.8:
+                continue
+            g = qb - qa
+            gl = float(np.linalg.norm(g))
+            if gl < 1e-6:
+                ca = cb = 1.0
+            else:
+                u = g / gl
+                ca, cb = float(da @ u), float(-(db @ u))
+            if gl > 0.5 * px_mm and (ca < cos35 or cb < cos35):
+                continue
+            if float(-(da @ db)) < cos50:
+                continue
+            limit_free = min(free_gap_mm * px_mm, max(2.5 * max(wa, wb), 0.8 * px_mm))
+            if gl > limit_free and covered(qa, qb) < 0.6:
+                continue
+            cost = gl * (1.0 + (2.0 - ca - cb))
+            if best is None or cost < best[0]:
+                best = (cost, ia, fa, ib, fb, gl)
+        if best is None:
+            break
+        _, ia, fa, ib, fb, gl = best
+        a_ = paths[ia] if fa else paths[ia][::-1]  # a_ ends at the joined end
+        b_ = paths[ib] if not fb else paths[ib][::-1]  # b_ starts at the joined end
+        p0, p3 = a_[-1], b_[0]
+        ta = _end_tangent(a_, True, max(1.5 * px_mm, 3.0 * widths[ia]))
+        tb = _end_tangent(b_, False, max(1.5 * px_mm, 3.0 * widths[ib]))
+        bridge = []
+        if gl > 1.0:
+            t = np.linspace(0, 1, max(3, int(gl / max(px_mm * 0.5, 1)) + 2))[1:-1, None]
+            c1, c2 = p0 + ta * gl / 3, p3 + tb * gl / 3
+            bridge = [((1 - t) ** 3) * p0 + 3 * ((1 - t) ** 2) * t * c1 + 3 * (1 - t) * (t ** 2) * c2 + (t ** 3) * p3]
+        la, lb = length(paths[ia]), length(paths[ib])
+        paths[ia] = np.vstack([a_] + bridge + [b_])
+        widths[ia] = (widths[ia] * la + widths[ib] * lb) / max(la + lb, 1e-6)
+        bridges[ia] = bridges[ia] + [np.vstack([p0[None]] + bridge + [p3[None]])] + bridges[ib]
+        alive[ib] = False
+        joins += 1
+    keep = [i for i in range(len(paths)) if alive[i]]
+    return [paths[i] for i in keep], [widths[i] for i in keep], joins, [bridges[i] for i in keep]
+
+
 
 
 # ============================================================================ structure: dots / bead rows / lines / bodies
@@ -802,7 +910,8 @@ def split_lines(L: np.ndarray, K: int, px_mm: float, detail: float):
         n2, c2, s2, _ = cv2.connectedComponentsWithStats(Mk, 8)
         if n2 > 1:
             body_frac = np.bincount(c2[bk > 0], minlength=n2) / np.maximum(s2[:, 4], 1)
-            cand = np.nonzero((body_frac > 0) & (body_frac < 0.3) & (s2[:, 4] >= 3 * px_mm))[0]
+            # (up to 60 % 'body': a comb / ladder / fern-stitch piece keeps small blobs where its strokes meet)
+            cand = np.nonzero((body_frac > 0) & (body_frac < 0.6) & (s2[:, 4] >= 3 * px_mm))[0]
             cand = cand[cand > 0]
             if len(cand):
                 sk2 = skeletonize(_fill_pinholes(np.isin(c2, cand), 1.0 * px_mm * px_mm))
@@ -811,7 +920,13 @@ def split_lines(L: np.ndarray, K: int, px_mm: float, detail: float):
                 L2 = np.minimum(L2r, np.where(pl2 > 0, pl2 + 2 * spur, L2r))
                 w2 = s2[:, 4] / np.maximum(L2, 1)
                 whole = np.zeros(n2, bool)
-                whole[cand] = (L2[cand] >= 5 * w2[cand]) & (w2[cand] <= D) & (j2[cand] <= np.maximum(2, L2[cand] / (4.0 * px_mm)))
+                bf = body_frac[cand]
+                # a chain-stitch line with a few bulges ...
+                one_line = (bf < 0.3) & (j2[cand] <= np.maximum(2, L2[cand] / (4.0 * px_mm)))
+                # ... or a NETWORK of thin strokes (comb, ladder, fern / fly stitch): thin on average (<= 0.45 D, ~0.7 mm)
+                # with many branch points. A fill is never that thin for its skeleton length.
+                network = (w2[cand] <= 0.45 * D) & (j2[cand] <= np.maximum(2, L2[cand] / (1.5 * px_mm)))
+                whole[cand] = (L2[cand] >= 5 * w2[cand]) & (w2[cand] <= D) & (one_line | network)
                 acc |= whole[c2] & (Mk > 0)
         lines[acc] = k
         body[(Mk > 0) & ~acc] = k
@@ -935,6 +1050,52 @@ def _odd(v):
 
 
 # ============================================================================ main
+def relabel_by_lit_tone(body_lab: np.ndarray, lab: np.ndarray, centers: np.ndarray, a_min: float, px_mm: float,
+                        fabric: Optional[list] = None) -> int:
+    """Element-level thread decision. Raised work (ribbed satin, padded petals) shows its thread colour on the lit ridges and
+    a much darker colour in the grooves; pixel clustering then gives a ribbed PINK petal to the darker CRIMSON thread next
+    to it. The thread of a fill element is the one its lit tone matches: median of its brightest 30 % of pixels. An element
+    whose lit tone is far from its own thread (dE > 10) and close to another one (dE < 8 and < half) is moved to that
+    thread. Only the element's interior is measured (0.4 mm in from its edge): edge pixels blend with the fabric and
+    neighbours, so thin elements (strokes, rungs) are left alone. Open work (cross stitch, sparse fills) shows the cloth
+    between stitches: a lit tone that is just the element's thread mixed with the cloth is not another thread.
+    Returns the number of elements moved."""
+    fabs = [np.asarray(f, np.float32) for f in (fabric or [])]
+
+    def on_mix(p, a, b):  # distance from p to the segment a-b (thread + cloth mixtures)
+        ab = b - a
+        t = float(np.clip(np.dot(p - a, ab) / max(float(np.dot(ab, ab)), 1e-6), 0, 1))
+        return float(np.linalg.norm(p - (a + t * ab)))
+
+    K = len(centers)
+    moved = 0
+    r = max(1, int(round(0.4 * px_mm)))
+    ker = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+    for k in range(K):
+        n, cc, st, _ = cv2.connectedComponentsWithStats((body_lab == k).astype(np.uint8), 4)
+        for i in range(1, n):
+            if st[i, 4] < a_min:
+                continue
+            x, y, w, h, _ = st[i]
+            m = cc[y:y + h, x:x + w] == i
+            core = cv2.erode(np.pad(m, r).astype(np.uint8), ker)[r:-r, r:-r] > 0
+            if core.sum() < max(30, 0.3 * m.sum()):
+                continue
+            pk = lab[y:y + h, x:x + w][core]
+            top = pk[pk[:, 0] >= np.percentile(pk[:, 0], 70)]
+            lit = np.median(top, axis=0)
+            dE = np.linalg.norm(centers - lit, axis=1)
+            j = int(np.argmin(dE))
+            # a real element of thread k has its own shadows, darker than thread k's colour; the grooves of a lighter
+            # thread's ribbed work are not (k1 kurti: 0-6 % vs 20 % for two-shade cross stitch that IS partly thread k)
+            darker = float(np.mean(pk[:, 0] < centers[k][0] - 5.0))
+            if j != k and dE[k] > 10.0 and dE[j] < 8.0 and dE[j] < 0.5 * dE[k] and darker < 0.10 \
+                    and not any(on_mix(lit, centers[k], f) < dE[j] for f in fabs):
+                body_lab[y:y + h, x:x + w][m] = j
+                moved += 1
+    return moved
+
+
 def set_layers(objects: List[dict]) -> None:
     """Stacking layer per object (meta['layer']): 0 = lines that run between fills (stems, tendrils, neckline / border
     lines) - sewn first, fills cover their ends; 1 = fills; 2 = lines lying on fills of another colour (outlines,
@@ -955,12 +1116,16 @@ def set_layers(objects: List[dict]) -> None:
             if len(P) >= 2 and tree is not None:
                 from shapely.geometry import LineString
                 ln = LineString(P)
+                # re-joined lines: the bridged gaps were hidden under other embroidery in the photo, so only the
+                # visible pieces decide the layer (a stem joined under a leaf stays under the leaf)
+                hid = [LineString(b) for b in o["meta"].get("_bridges") or [] if len(b) >= 2]
                 inside = 0.0
                 for i in tree.query(ln):
                     bo, bg = bodies[int(i)]
                     if (bo.get("color") or "").lower() != (o.get("color") or "").lower():
-                        inside += ln.intersection(bg).length
-                lay = 0 if inside < 0.3 * max(ln.length, 1e-6) else 2
+                        inside += ln.intersection(bg).length - sum(h.intersection(bg).length for h in hid)
+                vis = ln.length - sum(h.length for h in hid)
+                lay = 0 if inside < 0.3 * max(vis, 1e-6) else 2
             elif len(P) >= 2:
                 lay = 0
             o["meta"]["layer"] = lay
@@ -997,7 +1162,7 @@ def _fast_order(objects: List[dict]) -> List[str]:
 def run_pipeline(data: bytes, target_width_mm: float = 150.0, max_colors: int = 10, min_object_mm2: float = 1.0,
                  remove_bg: str = "auto", detail: float = 0.6, demo: bool = False, machine: Optional[dict] = None,
                  default_density: float = 0.4, crop: Optional[List[float]] = None, fabric: Optional[str] = None,
-                 bead_rows_as_lines: bool = True) -> dict:
+                 bead_rows_as_lines: bool = True, use_sam: bool = True) -> dict:
     stages = Stages()
     fab = fabric_profile(fabric)
     src = "demo" if demo else "rule-based"
@@ -1023,10 +1188,10 @@ def run_pipeline(data: bytes, target_width_mm: float = 150.0, max_colors: int = 
     side = max(bgr0.shape[:2])
     s = MAX_SIDE / side if side > MAX_SIDE else (MIN_SIDE / side if side < MIN_SIDE else 1.0)
     # a large design photographed whole (a kurti yoke at ~270 mm) needs more pixels per mm than 1400 px give:
-    # aim for ~5 px/mm (a 3 mm border = 15 px) when the photo has them, within a pixel budget
+    # aim for ~7 px/mm (a 0.6 mm rung or a 1.5 mm bead = 4-10 px) when the photo has them, within a pixel budget
     w_src = bgr0.shape[1]
     if s < 1.0 and target_width_mm > 0:
-        s_need = min(1.0, 5.0 * target_width_mm / w_src)
+        s_need = min(1.0, TARGET_PX_MM * target_width_mm / w_src)
         s_budget = min(1.0, math.sqrt(MAX_PIXELS / float(bgr0.shape[0] * bgr0.shape[1])), MAX_SIDE_HI / side)
         s = max(s, min(s_need, s_budget))
     bgr = cv2.resize(bgr0, None, fx=s, fy=s, interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_CUBIC) if s != 1 else bgr0.copy()
@@ -1205,6 +1370,8 @@ def run_pipeline(data: bytes, target_width_mm: float = 150.0, max_colors: int = 
     Lr[dot_mask] = 255
     rows, dots = bead_rows(dots, px_mm, (H, W)) if bead_rows_as_lines else ([], dots)
     lines_lab, body_lab, D = split_lines(Lr, K, px_mm, detail)
+    if isinstance(DEBUG, dict):  # developer hook: intermediate maps for diagnosis scripts (never set in production)
+        DEBUG.update(L=L.copy(), body_lab=body_lab, lines_lab=lines_lab, hexes=hexes, px_mm=px_mm, bgr=bgr, lab=det["lab_n"], dots=dots, rows=rows)
     # small body pieces (< min object) that touch another colour are merged into it; isolated ones are dropped
     bfg = body_lab != 255
     n_small = 0
@@ -1219,10 +1386,13 @@ def run_pipeline(data: bytes, target_width_mm: float = 150.0, max_colors: int = 
     best, bv = _votes(body_lab, K, body_lab != 255, 5)
     upd = bfg & (body_lab == 255) & (bv > 0)
     body_lab[upd] = best[upd]
+    n_lit = relabel_by_lit_tone(body_lab, det["lab_n"], np.asarray(centers, np.float32), a_min, px_mm,
+                                det["model"].get("centres", []) if not det["full"] else [])
     lines = lines_lab != 255
     stages.add("5. Structure detection", f"per-colour morphological opening ({D}px ≈ {D * mm_px:.1f} mm) separates thin lines (long, not webby) from filled bodies; "
                "round isolated blobs = dots; touching dots in a row = bead rows", "rule-based", t0,
-               f"{len(dots)} dots, {len(rows)} bead rows, {int(lines.sum())} line pixels; {n_small} sub-minimum body pieces merged/dropped",
+               f"{len(dots)} dots, {len(rows)} bead rows, {int(lines.sum())} line pixels; {n_small} sub-minimum body pieces merged/dropped"
+               + (f"; {n_lit} raised element(s) moved to the thread of their lit tone (ribbed / padded work)" if n_lit else ""),
                f"Lines narrower than ~{D * mm_px:.1f} mm are traced as centre lines; touching petals of one colour stay one region unless lobe-split.")
 
     # ---------------------------------------------------------------- 6./8. identify + vectorise
@@ -1233,6 +1403,21 @@ def run_pipeline(data: bytes, target_width_mm: float = 150.0, max_colors: int = 
     def to_mm(p):
         return [[round((float(x) - W / 2) * mm_px, 3), round((float(y) - H / 2) * mm_px, 3)] for x, y in p]
 
+    # Segment Anything (MobileSAM, offline): sees where one petal / leaf ends and the next begins inside a same-colour
+    # region; used to split fused fill regions into their elements. Optional: without the model files the pipeline runs
+    # as before (neck / lobe splitting only).
+    sam_ctx, sam_note, sam_split, sam_parts = None, "", 0, 0
+    t_sam = time.time()
+    if use_sam:
+        try:
+            from . import sam as sam_mod
+            if sam_mod.available():
+                sam_ctx = sam_mod.Context(bgr, point_budget=140, time_budget_s=12.0)
+            else:
+                sam_note = "SAM model not installed (python backend/tools/get_sam.py)"
+        except Exception as e:  # never fail an upload because of the optional model
+            sam_ctx, sam_note = None, f"SAM unavailable: {type(e).__name__}"
+    sam_min = max(6 * a_min, 60.0 * px_mm * px_mm)  # elements worth splitting: fused leaves / petals, not single buds
     feats = []
     for k in range(K):
         Bk = (body_lab == k).astype(np.uint8)
@@ -1252,8 +1437,18 @@ def run_pipeline(data: bytes, target_width_mm: float = 150.0, max_colors: int = 
                 fill = np.nonzero(sh_[:, 4] < a_min)[0]
                 m[np.isin(ch, fill[fill > 0])] = 1
                 big_hole = bool((sh_[1:, 4] >= a_min).any())
+            parts = None
+            if sam_ctx is not None and a >= sam_min:
+                try:
+                    parts = sam_mod.split_region(sam_ctx, m, (x0, y0), max(a_min, 3.0 * px_mm * px_mm), px_mm)
+                except Exception:
+                    parts = None
+                if parts:
+                    sam_split += 1
+                    sam_parts += len(parts)
             # leaves / buds touching in one colour -> one object each (a flower ring around its centre stays whole)
-            parts = split_necks(m, max(a_min, 3.0 * px_mm * px_mm), px_mm) if (not big_hole and a >= 4 * a_min) else None
+            if parts is None:
+                parts = split_necks(m, max(a_min, 3.0 * px_mm * px_mm), px_mm) if (not big_hole and a >= 4 * a_min) else None
             if parts is None and a > 0.01 * H * W:
                 parts = split_lobes(m, a_min)
             for pm in (parts if parts else [m]):
@@ -1339,6 +1534,7 @@ def run_pipeline(data: bytes, target_width_mm: float = 150.0, max_colors: int = 
     # lines (each with its own measured width); shortest line 2 mm, ~3 mm on a large (yoke-size) design
     long_side = max(H, W)
     min_line_mm = max(2.0, 0.006 * math.hypot(W, H) * mm_px)
+    line_joins = 0
     for k in range(K):
         lm = (lines_lab == k).astype(np.uint8)
         if lm.sum() < 15:
@@ -1356,10 +1552,7 @@ def run_pipeline(data: bytes, target_width_mm: float = 150.0, max_colors: int = 
             if wide.any():
                 opened = cv2.morphologyEx(lm, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
                 lm = np.where(wide, opened, lm).astype(np.uint8)
-        for p in trace_skeleton(lm, min_len_px=max(10.0, min_line_mm * px_mm), join_gap_px=max(5.0, 0.9 * px_mm),
-                                spur_px=max(3.0, 1.2 * px_mm), smooth_px=max(1, int(round(0.35 * px_mm)))):
-            seg = np.diff(p, axis=0)
-            length_px = float(np.hypot(seg[:, 0], seg[:, 1]).sum())
+        def sample(p):
             # sample the distance transform densely along the path
             dense = []
             for a_, b_ in zip(p[:-1], p[1:]):
@@ -1372,7 +1565,20 @@ def run_pipeline(data: bytes, target_width_mm: float = 150.0, max_colors: int = 
             dv = dtk[yi, xi]
             dv = dv[dv > 0]
             # 70th percentile: notches where fabric shows between stitch twists must not halve a line's width
-            width_px = max(1.0, 2 * float(np.percentile(dv, 70)) - 1) if len(dv) else 2.0
+            return xi, yi, (max(1.0, 2 * float(np.percentile(dv, 70)) - 1) if len(dv) else 2.0)
+
+        # trace short pieces too (min length 0.4x): a piece cut off by a leaf is only too short on its own
+        traced = trace_skeleton(lm, min_len_px=max(4.0, 0.4 * min_line_mm * px_mm), join_gap_px=max(5.0, 0.9 * px_mm),
+                                spur_px=max(3.0, 1.2 * px_mm), smooth_px=max(1, int(round(0.35 * px_mm))))
+        other = ((body_lab != 255) & (body_lab != k)) | (lines & (lines_lab != k)) | dot_mask
+        traced, _, nj, hidden = join_line_paths(traced, [sample(p)[2] for p in traced], other, px_mm)
+        line_joins += nj
+        for p, hid in zip(traced, hidden):
+            seg = np.diff(p, axis=0)
+            length_px = float(np.hypot(seg[:, 0], seg[:, 1]).sum())
+            if length_px < max(10.0, min_line_mm * px_mm):
+                continue
+            xi, yi, width_px = sample(p)
             if width_px * mm_px < 0.3 and length_px * mm_px < 4.0:
                 continue  # hair-thin short fragment: edge residue, not a stitched line
             dconf = float(cmk[yi, xi].mean())
@@ -1393,6 +1599,8 @@ def run_pipeline(data: bytes, target_width_mm: float = 150.0, max_colors: int = 
                                      "reason": f"thin thread line ({length_px * mm_px:.0f} mm long, ~{width_px * mm_px:.2f} mm wide) traced along its centre" + (f"; {dr}" if dr else ""),
                                      "widthMm": round(width_px * mm_px, 2), "detectionConfidence": round(dconf, 2),
                                      "_c": (float(p[:, 0].mean()), float(p[:, 1].mean()))}})
+            if hid:
+                objects[-1]["meta"]["_bridges"] = [to_mm(b) for b in hid]
             choose_line(objects[-1], fab)
     # sibling lines of one thread (the 2-3 parallel lines of a neckline, both sides of a border) are one design element:
     # a digitizer gives them one width and one stitch type. Lines >= 15 mm whose measured width is within 35 % of the
@@ -1459,6 +1667,14 @@ def run_pipeline(data: bytes, target_width_mm: float = 150.0, max_colors: int = 
     used = {o["color"] for o in objects}
     palette = [h for h in hexes if h in used] or hexes
     kinds = Counter(o["category"] for o in objects)
+    if sam_ctx is not None:
+        stages.add("5b. Element separation (SAM)", "MobileSAM (Segment Anything, ONNX on CPU, offline): prompts spread over each large fill region; "
+                   "the elements it sees seed the split of fused same-colour regions", "ai", t_sam,
+                   f"{sam_split} region(s) split into {sam_parts} elements; {sam_ctx.calls} prompts, encoder {sam_ctx.t_encode:.1f} s",
+                   "A general-purpose segmentation model, not trained on embroidery: it can split a region where a digitizer would keep "
+                   "one object, or miss a boundary that is only a change of stitch direction.")
+    elif sam_note:
+        stages.add("5b. Element separation (SAM)", "not run", "rule-based", t_sam, sam_note, "Fused same-colour elements are split by shape (necks) only.")
     stages.add("6. Object identification", "shape/colour rules + repeat (Hu-moment) matching + region clustering (6 mm closing)", "rule-based", t0,
                ", ".join(f"{v} {k}" for k, v in sorted(kinds.items())) + (f"; {gid} repeated-motif group(s)" if gid else "") +
                (f"; regions: " + ", ".join(f"{r['label']} ({r['objectCount']})" for r in regions[:8]) if regions else ""),
@@ -1470,10 +1686,15 @@ def run_pipeline(data: bytes, target_width_mm: float = 150.0, max_colors: int = 
     stages.add("9. Stitch-type selection", "engine/autoparams.py digitizing rules: width/elongation/category/fabric -> satin, fishbone, tatami, run, triple run; spacing, underlay, pull comp per object",
                "rule-based", t0, ", ".join(f"{k}: {v}" for k, v in Counter(o['stitchType'] for o in objects).items()))
 
+    # machine-safe automatic corrections (spacing limits, satin width/direction, underlay, crumbs of line)
+    fix_notes = auto_fix(objects)
+
     # ---------------------------------------------------------------- stitches, sequence, quality
     # (stitches are generated once, after sequencing: auto start/end changes each object's direction/start point)
     t0 = time.time()
     set_layers(objects)
+    for o in objects:
+        o["meta"].pop("_bridges", None)
     for o in objects:
         geo = build_geometry(o) if o["closed"] else None
         o["sequence"] = o["meta"]["layer"] * 100000 + int(-(geo.area if geo is not None else 0))
@@ -1499,6 +1720,11 @@ def run_pipeline(data: bytes, target_width_mm: float = 150.0, max_colors: int = 
     t_seq = time.time() - t0
     t0 = time.time()
     total = sum(get_stitches(o)["count"] for o in objects)
+    n_empty = drop_empty(objects, get_stitches)
+    if n_empty:
+        fix_notes.append(f"{n_empty} x deleted objects too small to produce stitches")
+        for i, o in enumerate(sorted(objects, key=lambda o: o["sequence"])):
+            o["sequence"] = i
     stages.add("10. Stitch generation", "built-in generators (satin columns / band satin, radial satin, fishbone, tatami, running, triple)",
                "rule-based", t0, f"{total:,} stitches", "Algorithmic stitches; pull compensation is a per-object rule, not a fabric simulation.")
     t0 = time.time() - t_seq
@@ -1520,12 +1746,45 @@ def run_pipeline(data: bytes, target_width_mm: float = 150.0, max_colors: int = 
         stats = design_stats({"objects": objects, "machine": machine or {}})
         stages.add("12. Quality check", "rule-based checks (see warnings)", "rule-based", t0, f"{stats['stitches']:,} stitches, {stats['colorChanges']} colour changes")
 
+    # ---------------------------------------------------------------- self-check against the photo
+    thumb = lambda im: cv2.resize(im, None, fx=min(1.0, 700 / max(H, W)), fy=min(1.0, 700 / max(H, W)), interpolation=cv2.INTER_AREA)
+    t0 = time.time()
+    lab_all = np.where(body_lab != 255, body_lab, np.where(lines, lines_lab, np.where(dot_mask, L, 255))).astype(np.int32)
+
+    def colour_of(m):
+        v = lab_all[m]
+        v = v[(v != 255) & (v < len(hexes))]
+        return hexes[int(np.bincount(v).argmax())] if len(v) else None
+
+    # reference = the fabric/embroidery detector's mask (independent of segmentation and object building), plus everything
+    # segmented; when the whole photo is embroidery (no fabric found) only the segmentation is available
+    emb_ref = (union > 0) | ((fg > 0) if float(np.mean(fg > 0)) < 0.85 else False)
+    sc = self_check(objects, emb_ref, mm_px, colour_of, min_area_mm2=max(2.0, 2 * min_object_mm2))
+    missed_m, extra_m, thick_m = sc.pop("_masks")
+    sc["fixes"] = fix_notes
+    sc["lineJoins"] = line_joins
+    chk = (bgr * 0.45 + 140).astype(np.uint8)
+    chk[emb_ref] = (bgr[emb_ref] * 0.8).astype(np.uint8)
+    chk[missed_m > 0] = (40, 40, 230)
+    chk[extra_m > 0] = (230, 120, 30)
+    chk[thick_m > 0] = (0, 210, 240)
+    for b in sc["breaks"]:
+        cx, cy = (b["bboxMm"][0] + b["bboxMm"][2]) / 2 / mm_px + W / 2, (b["bboxMm"][1] + b["bboxMm"][3]) / 2 / mm_px + H / 2
+        cv2.circle(chk, (int(cx), int(cy)), max(6, int(2.5 / mm_px)), (200, 0, 200), max(1, int(0.4 / mm_px)))
+    stages.add("13. Self-check + auto-fix", "objects rasterised and compared with the photo's embroidery mask; machine-safe corrections applied",
+               "rule-based", t0,
+               f"score {sc['score']}/100: covers {sc['coveragePct']}% of the embroidery, {sc['extraPct']}% of stitches on bare fabric, "
+               f"{sc['thickMm2']} mm2 with 3+ fill layers, {sc['breakCount']} possible line break(s); {line_joins} broken line piece(s) re-joined"
+               + ("; fixes: " + "; ".join(fix_notes) if fix_notes else ""),
+               "An automatic proxy, not a human judgement: red = embroidery not digitized, blue = stitches on bare fabric, "
+               "yellow = 3+ fill layers, purple circle = possible line break.")
+    sc["preview"] = _data_url(thumb(chk) if max(H, W) > 700 else chk)
+
     seg_vis = np.full((H, W, 3), 245, np.uint8)
     for k, hx in enumerate(hexes):
         seg_vis[(body_lab == k) | (lines_lab == k) | (dot_mask & (L == k))] = (int(hx[5:7], 16), int(hx[3:5], 16), int(hx[1:3], 16))
     seg_vis[lines] = (seg_vis[lines] * 0.5 + 127).astype(np.uint8)
     ref = bgr
-    thumb = lambda im: cv2.resize(im, None, fx=min(1.0, 700 / max(H, W)), fy=min(1.0, 700 / max(H, W)), interpolation=cv2.INTER_AREA)
     return {
         "source": src,
         "objects": objects,
@@ -1543,6 +1802,8 @@ def run_pipeline(data: bytes, target_width_mm: float = 150.0, max_colors: int = 
             "summary": f"{'Demo image (synthetic) analysed with the real pipeline. ' if demo else ''}Rule-based computer vision (no trained AI model). "
                        f"{n_bodies} fill regions, {n_lines} line paths, {n_dots} dots, {len(palette)} thread colours"
                        + (f", {len(regions)} embroidery region(s)" if regions else "") + ".",
-            "stageSources": {"ai": 0, "ruleBased": len(stages), "demo": 1 if demo else 0},
+            "stageSources": {"ai": sum(1 for st_ in stages if st_.get("source") == "ai"),
+                             "ruleBased": sum(1 for st_ in stages if st_.get("source") != "ai"), "demo": 1 if demo else 0},
+            "selfCheck": sc,
         },
     }

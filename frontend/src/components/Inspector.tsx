@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { api } from '../api'
 import { bboxOfObjects, IDENT } from '../geometry'
 import { MACHINE_PRESETS, sortedObjects, useStore } from '../store'
-import { EmbObject, Issue, Op, StitchType, Underlay } from '../types'
+import { CheckSpot, EmbObject, Issue, Op, SelfCheck, StitchType, Underlay } from '../types'
 import { GENERIC_THREADS } from '../colors'
 import { Badge, Num, Row, Section } from './ui'
 
@@ -191,6 +191,40 @@ function Score({ label, v, sub }: { label: string; v: number | null | undefined;
   )
 }
 
+const zoomTo = (b: [number, number, number, number]) => {
+  const pad = 4
+  window.dispatchEvent(new CustomEvent('aes-zoombox', { detail: { x: b[0] - pad, y: b[1] - pad, w: b[2] - b[0] + 2 * pad, h: b[3] - b[1] + 2 * pad } }))
+}
+
+function SpotList({ label, spots, desc }: { label: string; spots: CheckSpot[]; desc: (s: CheckSpot) => string }) {
+  if (!spots.length) return null
+  return (
+    <div className="small">{label}: {spots.map((s, i) => (
+      <button key={i} className="mini" title={desc(s)} onClick={() => zoomTo(s.bboxMm)}>
+        {s.color && <span className="sw" style={{ background: s.color }} />}{desc(s)}
+      </button>
+    ))}</div>
+  )
+}
+
+/** Result of the pipeline's own check against the photo (run automatically after AI Digitize). */
+function SelfCheckView({ sc }: { sc: SelfCheck }) {
+  const [big, setBig] = useState(false)
+  return (
+    <div className="selfcheck">
+      <div className="scores"><Score label="Self-check" v={sc.score}
+        sub={`covers ${sc.coveragePct}% of the embroidery · ${sc.breakCount} possible line break(s)${sc.lineJoins ? ` · ${sc.lineJoins} broken line(s) re-joined` : ''}`} /></div>
+      {sc.preview && <figure className={big ? 'evalimg' : undefined} onClick={() => setBig(!big)} style={{ cursor: 'zoom-in' }}>
+        <img src={sc.preview} /><figcaption>red = not digitized · blue = stitches on bare fabric · yellow = 3+ fill layers · purple = possible break</figcaption></figure>}
+      {sc.fixes.length > 0 && <div className="small">Fixed automatically: <ul className="tight">{sc.fixes.map((f, i) => <li key={i}>{f}</li>)}</ul></div>}
+      <SpotList label="Not digitized" spots={sc.missed} desc={s => `${s.areaMm2} mm²`} />
+      <SpotList label="Possible line breaks" spots={sc.breaks} desc={s => `${s.gapMm} mm gap`} />
+      <SpotList label="Too thick (3+ layers)" spots={sc.thick} desc={s => `${s.areaMm2} mm²`} />
+      <SpotList label="Stitches on bare fabric" spots={sc.extra} desc={s => `${s.areaMm2} mm²`} />
+    </div>
+  )
+}
+
 function EvaluationSection() {
   const { evaluation: ev, design } = useStore()
   const st = useStore.getState()
@@ -245,6 +279,7 @@ function DesignOverview() {
               {a.segmentationPreview && <figure><img src={a.segmentationPreview} /><figcaption>colour segmentation</figcaption></figure>}
               {a.foregroundMask && <figure><img src={a.foregroundMask} /><figcaption>detected foreground</figcaption></figure>}
             </div>
+            {a.selfCheck && <SelfCheckView sc={a.selfCheck} />}
             {a.regions && a.regions.length > 0 && (
               <div className="small">Embroidery areas: {a.regions.map((r, i) => <button key={i} className="mini" onClick={() => window.dispatchEvent(new CustomEvent('aes-zoombox', { detail: { x: r.bboxMm[0], y: r.bboxMm[1], w: r.bboxMm[2] - r.bboxMm[0], h: r.bboxMm[3] - r.bboxMm[1] } }))}>{r.label || 'region'} {i + 1}</button>)}
                 <label className="chk"><input type="checkbox" checked={useStore.getState().show.regions} onChange={e => st.set({ show: { ...useStore.getState().show, regions: e.target.checked } })} /> show</label></div>

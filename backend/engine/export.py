@@ -17,12 +17,62 @@ import pyembroidery as pe
 
 from .compile import COLOR_CHANGE, END, JUMP, STITCH, STOP, TRIM, compile_stream, design_stats, get_stitches, machine_of, needle_plan, ordered
 
+
+def _pec_encode_trim_aware(pattern, f):
+    """PEC stitch encoder (used inside PES). pyembroidery's own encoder writes EVERY jump after the first as a
+    trim-jump and ignores TRIM commands, so a PES cut the thread at every short same-object move (k3 test photo:
+    833 trims instead of 442). Here only the first jump after a TRIM (or colour change) carries the trim flag; other
+    jumps are plain moves - the same cuts as the DST."""
+    from pyembroidery import PecWriter as pw
+    jumping = True
+    color_two = True
+    trim_pending = False
+    xx = yy = 0
+    for x, y, cmd in ((s[0], s[1], s[2] & pe.COMMAND_MASK) for s in pattern.stitches):
+        dx, dy = int(round(x - xx)), int(round(y - yy))
+        xx += dx
+        yy += dy
+        if cmd == pe.STITCH:
+            if jumping:
+                if dx != 0 and dy != 0:
+                    pw.write_stitch(f, 0, 0)
+                jumping = False
+            pw.write_stitch(f, dx, dy)
+            trim_pending = False
+        elif cmd == pe.JUMP:
+            jumping = True
+            if trim_pending:
+                pw.write_trimjump(f, dx, dy)
+                trim_pending = False
+            else:
+                pw.write_jump(f, dx, dy)
+        elif cmd == pe.TRIM:
+            trim_pending = True
+        elif cmd == pe.COLOR_CHANGE:
+            if jumping:
+                pw.write_stitch(f, 0, 0)
+                jumping = False
+            f.write(b"\xfe\xb0" + (b"\x02" if color_two else b"\x01"))
+            color_two = not color_two
+            trim_pending = True
+        elif cmd == pe.END:
+            f.write(b"\xff")
+            break
+
+
+try:  # PesWriter -> PecWriter.write_pec -> module-level pec_encode (looked up at call time)
+    from pyembroidery import PecWriter as _pw
+    if all(hasattr(_pw, n) for n in ("pec_encode", "write_stitch", "write_jump", "write_trimjump")):
+        _pw.pec_encode = _pec_encode_trim_aware
+except Exception:  # an incompatible pyembroidery keeps its own encoder
+    pass
+
 FORMAT_INFO = {
     "dst": {"label": "DST (Tajima)", "implemented": True, "stitches": True, "colors": False, "objects": False,
             "note": "Stitch-only machine format. Contains needle positions, jumps, trims and colour-STOP commands but NO thread colours and NO editable objects. "
                     "Wilcom EmbroideryStudio opens it as a stitch file (colours must be re-assigned; stitches are not editable as objects)."},
     "pes": {"label": "PES (Brother)", "implemented": True, "stitches": True, "colors": True, "objects": False,
-            "note": "Stitch-only format with thread colours (mapped to PES palette). Written by pyembroidery (PES v1). Not editable as objects."},
+            "note": "Stitch-only format with exact RGB thread colours (PES v6; the embedded PEC preview uses the nearest of Brother's 64 colours). Written by pyembroidery. Best format to carry colours into Wilcom: open it there and Save As .EMB. Not editable as objects."},
     "exp": {"label": "EXP (Melco)", "implemented": True, "stitches": True, "colors": False, "objects": False, "note": "Stitch-only, no colours."},
     "jef": {"label": "JEF (Janome)", "implemented": True, "stitches": True, "colors": True, "objects": False, "note": "Stitch-only with Janome palette colours."},
     "vp3": {"label": "VP3 (Pfaff/Husqvarna)", "implemented": True, "stitches": True, "colors": True, "objects": False, "note": "Stitch-only with RGB colours. VP3 has no STOP command: applique stops are not kept."},
@@ -38,7 +88,8 @@ FORMAT_INFO = {
                     "It is NOT a machine file. Use it for exchange with vector tools (Inkscape/Ink-Stitch, CorelDRAW, Wilcom 'import graphic' where supported)."},
     "emb": {"label": "EMB (Wilcom native)", "implemented": False,
             "note": "NOT SUPPORTED. EMB is Wilcom's proprietary object-based format. There is no public specification or open-source writer; only partial reverse-engineered readers exist. "
-                    "Writing it requires Wilcom's own SDK/licence. Practical path: export DST (or PES) for stitches and SVG for the vector shapes, open them in EmbroideryStudio, then Save As .EMB there."},
+                    "Writing it requires Wilcom's own SDK/licence. To get an EMB with the RIGHT COLOURS: export PES (it carries each thread's exact RGB colour), "
+                    "open the PES in EmbroideryStudio, then Save As .EMB. Do not convert the DST: DST stores no colours, so Wilcom shows its default palette."},
     "emd": {"label": "EMD", "implemented": False,
             "note": "NOT SUPPORTED. No open specification or writer library was found for EMD, and its provenance differs between vendors, so nothing here claims compatibility. "
                     "Confirm which application produces/consumes your .EMD files; until then use DST/PES + SVG."},
@@ -68,6 +119,8 @@ def build_pattern(design: dict, fmt: str = "dst") -> "pe.EmbPattern":
         pat.add_thread({"color": int(c.lstrip("#"), 16), "description": "", "catalog_number": ""})
         pat.threadlist[-1].catalog_number = ""  # (pyembroidery turns an empty value into None -> "None" in the header)
         pat.threadlist[-1].description = ""
+        if fmt == "pes":  # PES v6 shows the thread name in Brother/Wilcom thread lists: name it by its exact colour
+            pat.threadlist[-1].description = c.upper()
     pat.extras["name"] = (design.get("name") or "design")[:16]
     plan = needle_plan(objs, machine)
     block = 0
@@ -109,6 +162,10 @@ def _dst_colour_header_fits(pat) -> bool:
 def export_machine(design: dict, fmt: str) -> bytes:
     pat = build_pattern(design, fmt)
     settings = {"encode": True, "tie_on": False, "tie_off": False, "explicit_trim": True}
+    if fmt == "pes":
+        # PES v6 stores every thread's exact RGB (+ name). PES v1 only stores an index into Brother's 64-colour PEC chart,
+        # so a cream or a dusty pink came out as the nearest chart colour - the colour change seen after import.
+        settings["version"] = 6
     if fmt == "dst" and _dst_colour_header_fits(pat):
         # DST has no colour table. The extended header lists the threads as "TC:#rrggbb,," lines after the standard
         # fields (which keep their positions, so machines read the header as before); viewers that know the extension

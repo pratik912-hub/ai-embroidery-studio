@@ -23,6 +23,7 @@ DEFAULT_MACHINE = {
     "format": "dst",
     "maxStitchLength": 12.1,
     "minStitchLength": 0.3,
+    "smallStitchFilter": True,  # merge needle drops closer than minStitchLength (thread breaks / knots)
     "maxStitches": 150000,
     "maxJumps": 60,
     "maxTrims": 60,
@@ -125,6 +126,8 @@ def compile_stream(objects: List[dict], machine: dict) -> List[List[float]]:
     trim_d = float(machine.get("trimDistance", 8.0))
     tie_in, tie_off = bool(machine.get("tieIn", True)), bool(machine.get("tieOff", True))
     max_len = float(machine.get("maxStitchLength", 12.1))
+    min_len = float(machine.get("minStitchLength", 0.3))
+    small_filter = bool(machine.get("smallStitchFilter", True)) and min_len > 0
     last_dir = (1.0, 0.0)
     need_tie_in = True
 
@@ -174,6 +177,10 @@ def compile_stream(objects: List[dict], machine: dict) -> List[List[float]]:
                         _tie(stream, x, y, u[0], u[1], 0.4)
                 need_tie_in = False
             else:
+                # small-stitch filter (as in commercial digitizing software): a needle drop closer than the machine's
+                # minimum stitch length to the previous one breaks thread and builds knots - merge it into the next stitch
+                if small_filter and math.hypot(x - cur[0], y - cur[1]) < min_len:
+                    continue
                 _add_stitch(stream, cur, x, y, max_len)
                 if math.hypot(x - cur[0], y - cur[1]) > 0.2:
                     last_dir = _unit(cur[0], cur[1], x, y)

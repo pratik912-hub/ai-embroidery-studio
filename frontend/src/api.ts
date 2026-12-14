@@ -10,7 +10,7 @@ async function j<T>(r: Response): Promise<T> {
 }
 const post = <T,>(url: string, body: unknown) => fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then(r => j<T>(r))
 
-export interface DigitizeParams { targetWidthMm: number; maxColors: number; minObjectMm2: number; removeBackground: 'auto' | 'off'; detail: number; crop?: number[]; fabric?: string }
+export interface DigitizeParams { targetWidthMm: number; maxColors: number; minObjectMm2: number; removeBackground: 'auto' | 'off'; detail: number; crop?: number[]; fabric?: string; useSam?: boolean }
 export interface DigitizeResult {
   source: string; objects: EmbObject[]
   reference: { dataUrl: string; widthMm: number; heightMm: number; originalId?: string; originalName?: string }
