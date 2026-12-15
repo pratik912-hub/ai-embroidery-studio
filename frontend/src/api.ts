@@ -1,4 +1,4 @@
-import { CheckResult, Design, EmbObject, Evaluation, Machine, StitchData } from './types'
+import { CheckResult, ClickResult, Design, EmbObject, Evaluation, Machine, StitchData } from './types'
 
 async function j<T>(r: Response): Promise<T> {
   if (!r.ok) {
@@ -13,7 +13,7 @@ const post = <T,>(url: string, body: unknown) => fetch(url, { method: 'POST', he
 export interface DigitizeParams { targetWidthMm: number; maxColors: number; minObjectMm2: number; removeBackground: 'auto' | 'off'; detail: number; crop?: number[]; fabric?: string; useSam?: boolean }
 export interface DigitizeResult {
   source: string; objects: EmbObject[]
-  reference: { dataUrl: string; widthMm: number; heightMm: number; originalId?: string; originalName?: string }
+  reference: { dataUrl: string; widthMm: number; heightMm: number; originalId?: string; originalName?: string; crop?: number[] | null }
   analysis: any
 }
 export const api = {
@@ -34,6 +34,7 @@ export const api = {
   splitLine: (object: EmbObject, line: [number, number][]) => post<{ parts: { points: [number, number][]; holes: [number, number][][] }[] }>('/api/split-line', { object, line }),
   check: (design: Pick<Design, 'objects' | 'machine'> & { name?: string }) => post<CheckResult>('/api/check', design),
   recommend: (obj: EmbObject) => post<{ stitchType: string; reason: string; params: Record<string, any> }>('/api/recommend', obj),
+  samClick: (body: any) => post<ClickResult>('/api/sam/click', body),
   split: (obj: EmbObject) => post<{ parts: [number, number][][] }>('/api/split', obj),
   assistant: (message: string, design: any, selection: string[], history: any[]) => post<{ message: string; ops: any[]; source: string }>('/api/assistant', { message, design, selection, history }),
   exportFile: (design: any, format: string, includeStitches = true) =>

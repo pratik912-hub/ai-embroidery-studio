@@ -203,3 +203,4 @@ kbd { background: #f1f3f6; border: 1px solid #ccd2da; border-bottom-width: 2px; 
 .selfcheck figure.evalimg img { max-width: 100%; }
 .selfcheck .mini { margin: 1px 2px; } .selfcheck .mini .sw { width: 9px; height: 9px; display: inline-block; margin-right: 3px; vertical-align: middle; }
 ul.tight { margin: 2px 0 4px 16px; padding: 0; }
+.tool-options .swatch { display: inline-block; width: 10px; height: 10px; border: 1px solid rgba(0,0,0,.3); border-radius: 2px; vertical-align: -1px; }

@@ -7,6 +7,7 @@ export const TOOLS: { id: Tool; icon: string; label: string; key: string; group:
   { id: 'reshape', icon: '◇', label: 'Reshape', key: 'N', group: 'Edit', hint: 'Drag outline nodes, the green ENTRY / red EXIT points and the stitch-angle handle of the selected object.' },
   { id: 'nodes', icon: '⋄', label: 'Node editing', key: 'E', group: 'Edit', hint: 'Click an edge to insert a node; Alt+click or right-click a node to delete it; drag nodes to move them.' },
   { id: 'freehand', icon: '✎', label: 'Freehand digitizing', key: 'B', group: 'Digitize', hint: 'Press and drag. Ending near the start makes a closed fill; otherwise a running line.' },
+  { id: 'magic', icon: '✨', label: 'AI click (SAM)', key: 'W', group: 'Digitize', hint: 'Click an element on the photo: AI outlines it. Tab = bigger/smaller, Shift+click adds a part, Alt+click removes a part, Enter adds it as an object (colour from the photo, stitch type auto).' },
   { id: 'outline', icon: '◯', label: 'Outline digitizing', key: 'O', group: 'Digitize', hint: 'Click points around a shape; it is stitched as an outline (running or triple run). Enter / double-click to finish.' },
   { id: 'satin', icon: '▥', label: 'Satin column', key: 'C', group: 'Digitize', hint: 'Click points along the centre of a column; width is set in the options. Enter / double-click to finish.' },
   { id: 'tatami', icon: '▦', label: 'Tatami fill', key: 'T', group: 'Digitize', hint: 'Click the boundary of an area (closes automatically). Enter / double-click / click the first point to finish.' },
@@ -26,7 +27,7 @@ export const KEYTOOL: Record<string, Tool> = Object.fromEntries(TOOLS.map(t => [
 export const MOTIFS = ['vine', 'diamond', 'leaf', 'zigzag', 'loop']
 
 export default function ToolBar() {
-  const { tool, shapeMode, template, motifName, motifSize, columnWidth, outlineStitch, selection } = useStore()
+  const { tool, shapeMode, template, motifName, motifSize, columnWidth, outlineStitch, selection, magic } = useStore()
   const st = useStore.getState()
   const cur = TOOLS.find(t => t.id === tool)
   let lastGroup = ''
@@ -64,6 +65,19 @@ export default function ToolBar() {
         {tool === 'add' && (
           <div className="chips">{Object.keys(TEMPLATES).map(m => <button key={m} className={'chip' + (template === m ? ' on' : '')} onClick={() => st.set({ template: m })}>{m}</button>)}</div>
         )}
+        {tool === 'magic' && magic?.result && magic.result.candidates.length > 0 && (() => {
+          const c = magic.result.candidates[magic.idx]
+          return (
+            <>
+              <div className="chips">{magic.result.candidates.map((k, i) => (
+                <button key={i} className={'chip' + (i === magic.idx ? ' on' : '')} title={`${k.areaMm2.toFixed(1)} mm²`} onClick={() => st.set({ magic: { ...magic, idx: i } })}>
+                  {i === 0 ? 'small' : i === magic.result!.candidates.length - 1 ? 'large' : 'mid'} {k.areaMm2 < 100 ? k.areaMm2.toFixed(1) : Math.round(k.areaMm2)} mm²</button>))}</div>
+              <small><span className="swatch" style={{ background: c.object.color }} /> {c.object.color} · {c.object.stitchType}{c.object.meta?.threadMatched ? ' · existing thread' : ' · new thread'}</small>
+              {c.cutByView && <small className="warn-text">Touches the edge of the view: zoom out if the element continues outside.</small>}
+              <div className="chips"><button className="chip on" onClick={() => st.magicAccept()}>Add object (Enter)</button><button className="chip" onClick={() => st.magicCancel()}>Cancel (Esc)</button></div>
+            </>
+          )
+        })()}
         {tool === 'branch' && <small className={selection.length >= 2 ? 'ok-text' : 'warn-text'}>{selection.length} selected {selection.length >= 2 ? '→ click the start point' : '(select 2+ first)'}</small>}
         {tool === 'knife' && <small className={selection.length === 1 ? 'ok-text' : 'warn-text'}>{selection.length === 1 ? 'Drag a line across the object' : 'Select exactly one closed object'}</small>}
       </div>

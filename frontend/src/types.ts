@@ -44,7 +44,7 @@ export interface Machine {
   minStitchLength?: number; heads?: number; tieIn?: boolean; tieOff?: boolean; trimAtColorChange?: boolean; needleMap?: Record<string, number>
 }
 
-export interface Reference { dataUrl: string; widthMm: number; heightMm: number; opacity: number; originalId?: string; originalName?: string }
+export interface Reference { dataUrl: string; widthMm: number; heightMm: number; opacity: number; originalId?: string; originalName?: string; crop?: number[] | null }
 
 export interface StageInfo { stage: string; method: string; source: string; ms: number; detail: string; limitation: string }
 export interface Region { id: string | number; bboxMm: [number, number, number, number]; areaMm2?: number; objectCount?: number; label?: string }
@@ -95,4 +95,9 @@ export type Op =
 
 export type Tool =
   | 'select' | 'reshape' | 'nodes' | 'freehand' | 'outline' | 'satin' | 'tatami' | 'running' | 'manual' | 'motif' | 'applique'
-  | 'branch' | 'knife' | 'measure' | 'zoom' | 'pan' | 'move' | 'rotate' | 'resize' | 'shape' | 'path' | 'add' | 'digitize'
+  | 'branch' | 'knife' | 'measure' | 'zoom' | 'pan' | 'move' | 'rotate' | 'resize' | 'shape' | 'path' | 'add' | 'digitize' | 'magic'
+
+/** Click tool (SAM): candidate outlines for the clicked element, small -> large. */
+export interface ClickCandidate { object: EmbObject; areaMm2: number; score: number; cutByView: boolean }
+export interface ClickResult { key: string; candidates: ClickCandidate[]; best: number; encodeMs: number; decodeMs: number }
+export interface MagicState { points: [number, number, number][]; result: ClickResult | null; idx: number; busy: boolean }

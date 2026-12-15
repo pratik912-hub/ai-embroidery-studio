@@ -93,10 +93,10 @@ export default function CanvasView() {
     c.style.width = size.w + 'px'; c.style.height = size.h + 'px'
     const rs: RenderState = {
       w: size.w, h: size.h, dpr, view, design, stitches, selection, show, compare, wipe, stream, simOn: sim.on, simPos: sim.pos, soloId,
-      transient, draft, marquee, selBox, hover, editId: editObj?.id ?? null, tool, measure: s.measure,
+      transient, draft, marquee, selBox, hover, editId: editObj?.id ?? null, tool, measure: s.measure, magic: s.magic,
     }
     render(c, rs, redraw)
-  }, [size, view, design, stitches, selection, show, compare, wipe, stream, sim.on, sim.pos, soloId, transient, draft, marquee, selBox, hover, tick, editObj, tool, s.measure])
+  }, [size, view, design, stitches, selection, show, compare, wipe, stream, sim.on, sim.pos, soloId, transient, draft, marquee, selBox, hover, tick, editObj, tool, s.measure, s.magic])
 
   const vp = mainViewport({ w: size.w, h: size.h, compare })
   const pos = (e: { clientX: number; clientY: number }): Pt => {
@@ -298,6 +298,13 @@ export default function CanvasView() {
       }
       return
     }
+    if (tool === 'magic') {
+      // click = new element; Shift+click = add this part too; Alt/Ctrl+click = this is NOT part of the element
+      const neg = e.altKey || e.ctrlKey
+      const a = toWorld([vp.x, vp.y]), b = toWorld([vp.x + vp.w, vp.y + vp.h])
+      st.magicClick(w, neg ? 0 : 1, e.shiftKey || neg, [a[0], a[1], b[0], b[1]])
+      return
+    }
     if (CLICK_TOOLS.includes(tool)) {
       if (e.detail === 2 && draft) { finishPoly({ ...draft, pts: draft.pts.slice(0, -1).length >= 2 ? draft.pts.slice(0, -1) : draft.pts }); return }
       const closes = CLOSED_TOOLS.includes(tool) || (tool === 'digitize' && st.digitizeMode === 'fill')
@@ -463,6 +470,13 @@ export default function CanvasView() {
       const t = e.target as HTMLElement
       if (t && ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName)) return
       if (e.code === 'Space') { spaceDown.current = true; setCursorStyle('grab'); e.preventDefault() }
+      const ms = useStore.getState()
+      if (ms.tool === 'magic' && ms.magic) {
+        if (e.key === 'Enter') { ms.magicAccept(); e.preventDefault(); e.stopPropagation() }
+        else if (e.key === 'Tab') { ms.magicCycle(e.shiftKey ? -1 : 1); e.preventDefault(); e.stopPropagation() }
+        else if (e.key === 'Escape' || e.key === 'Backspace' || e.key === 'Delete') { ms.magicCancel(); e.preventDefault(); e.stopPropagation() }
+        return
+      }
       if (draft) {
         if (e.key === 'Enter') { finishPoly(draft); e.preventDefault() }
         if (e.key === 'Escape') { setDraft(null); e.stopPropagation() }
@@ -474,7 +488,7 @@ export default function CanvasView() {
     return () => { window.removeEventListener('keydown', kd, true); window.removeEventListener('keyup', ku) }
   }, [draft, finishPoly])
 
-  useEffect(() => { setDraft(null); if (tool !== 'measure') useStore.setState({ measure: null }) }, [tool, s.shapeMode, s.digitizeMode])
+  useEffect(() => { setDraft(null); if (tool !== 'measure') useStore.setState({ measure: null }); if (tool !== 'magic') useStore.setState({ magic: null }) }, [tool, s.shapeMode, s.digitizeMode])
 
   const onDoubleClick = () => {
     if (draft && (tool === 'shape' && s.shapeMode === 'polygon')) finishPoly({ ...draft, pts: draft.pts.slice(0, -1).length >= 3 ? draft.pts.slice(0, -1) : draft.pts })
@@ -482,7 +496,7 @@ export default function CanvasView() {
 
   return (
     <div ref={wrap} className="canvas-wrap" onContextMenu={e => e.preventDefault()}>
-      <canvas ref={canvas} style={{ cursor: cursorStyle, touchAction: 'none' }} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp}
+      <canvas ref={canvas} style={{ cursor: s.magic?.busy ? 'progress' : cursorStyle, touchAction: 'none' }} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp}
         onPointerLeave={() => { setHover(null); useStore.setState({ cursor: null }) }} onWheel={onWheel} onDoubleClick={onDoubleClick} />
       {!design.objects.length && !design.reference && !draft && (
         <div className="empty-hint">
@@ -491,6 +505,11 @@ export default function CanvasView() {
           <div className="row"><button className="btn primary" onClick={() => useStore.getState().set({ dialog: 'digitize' })}>Import &amp; AI Digitize…</button>
             <button className="btn" onClick={() => useStore.getState().digitize(null, { targetWidthMm: 100, maxColors: 10, minObjectMm2: 1, removeBackground: 'auto', detail: 0.6 })}>Load demo floral</button></div>
         </div>
+      )}
+      {tool === 'magic' && (
+        <div className="draft-hint">{s.magic?.busy ? 'AI is reading this view… (a new view takes ~1-3 s, next clicks are quick)'
+          : s.magic?.result ? `Tab = bigger / smaller (${s.magic.idx + 1} of ${s.magic.result.candidates.length}) · Enter = add object · Shift+click = add a part · Alt+click = remove a part · Esc = cancel`
+          : design.reference ? 'Click an element on the photo (zoom in for small ones)' : 'Import a photo first (AI Digitize) — the click tool outlines elements of the photo'}</div>
       )}
       {draft && draft.kind !== 'line' && tool !== 'freehand' && <div className="draft-hint">Click to add points · Double-click / Enter to finish{CLOSED_TOOLS.includes(tool) ? ' · click the first point to close' : ''} · Backspace removes last · Esc cancels</div>}
     </div>

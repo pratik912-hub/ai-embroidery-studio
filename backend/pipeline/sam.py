@@ -171,6 +171,20 @@ class Context:
             res.append((m_logit > 0, float(q) * _stability(m_logit)))
         return res
 
+    def predict(self, points, labels) -> List:
+        """Masks for several prompt points (label 1 = belongs to the element, 0 = does not), at the FULL size of the
+        context image (logits upsampled by the decoder, so edges are smooth). Returns [(bool mask H x W, score)] for the
+        single-mask output (best when there are several points) and the three multi-mask outputs (part / sub / whole).
+        No point budget: used interactively (click tool), one call per click."""
+        pc = [[x * self.s, y * self.s] for x, y in points] + [[0.0, 0.0]]
+        pl = [float(v) for v in labels] + [-1.0]
+        out = self.dec.run(None, {
+            "image_embeddings": self.emb,
+            "point_coords": np.array([pc], np.float32), "point_labels": np.array([pl], np.float32),
+            "mask_input": np.zeros((1, 1, 256, 256), np.float32), "has_mask_input": np.zeros(1, np.float32),
+            "orig_im_size": np.array([self.H, self.W], np.float32)})
+        return [(m_logit > 0, float(q) * _stability(m_logit)) for m_logit, q in zip(out[0][0], out[1][0])]
+
     def crop(self, m1: np.ndarray, x0: int, y0: int, w: int, h: int) -> np.ndarray:
         """SAM-size mask -> bool mask of the full-image box (x0, y0, w, h)."""
         sx0, sy0 = int(np.floor(x0 * self.s)), int(np.floor(y0 * self.s))

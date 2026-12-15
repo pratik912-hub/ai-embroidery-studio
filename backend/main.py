@@ -181,6 +181,41 @@ def get_upload(name: str):
     return FileResponse(p)
 
 
+@app.post("/api/sam/click")
+def sam_click(body: dict = Body(...)):
+    """Click tool: outline of the element under the clicked point(s) on the reference photo, as candidate stitch objects.
+    body: {key?, originalId?, crop?, dataUrl?, widthMm, points: [[x, y, label]], view?: [x0, y0, x1, y1], palette?, fabric?}"""
+    from pipeline import clickseg, sam as sam_mod
+    if not sam_mod.available():
+        raise HTTPException(503, "The SAM model is not installed. Run: python backend/tools/get_sam.py (needs onnxruntime).")
+    key = body.get("key")
+    try:
+        img = clickseg.get_image(key)
+    except clickseg.NeedImage:
+        img = None
+        oid = body.get("originalId")
+        if oid:
+            p = os.path.join(UPLOAD_DIR, os.path.basename(str(oid)))
+            if os.path.exists(p):
+                img = clickseg.image_from_original(p, body.get("crop"))
+                wm, hm = float(body.get("widthMm") or 0), float(body.get("heightMm") or 0)
+                # the original must line up with the reference (an older project may not know its crop): else use the reference
+                if wm > 0 and hm > 0 and abs(img.shape[1] / img.shape[0] - wm / hm) > 0.01 * wm / hm:
+                    img = None
+        if img is None and body.get("dataUrl"):
+            img = clickseg.image_from_data_url(str(body["dataUrl"]))
+        if img is None:
+            raise HTTPException(409, "need-image")
+        key = clickseg.put_image(img)
+    try:
+        w = float(body.get("widthMm") or 0)
+        if w <= 0:
+            raise ValueError("widthMm missing")
+        return clickseg.click(img, key, w, body.get("points") or [], body.get("view"), body.get("palette") or [], body.get("fabric"))
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+
+
 @app.post("/api/split")
 def split(obj: dict = Body(...)):
     parts = split_object(obj)

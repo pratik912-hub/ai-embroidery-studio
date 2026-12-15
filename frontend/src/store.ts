@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { api, DigitizeParams, DigitizeResult } from './api'
 import { bboxOfObjects, defaultObject, IDENT, newId, Xf, xfObject, xfStitches } from './geometry'
-import { Analysis, CheckResult, Design, EmbObject, Evaluation, Machine, Op, Pt, StitchData, Tool } from './types'
+import { Analysis, CheckResult, Design, EmbObject, Evaluation, Machine, MagicState, Op, Pt, StitchData, Tool } from './types'
 
 export const DEFAULT_MACHINE: Machine = {
   name: 'Generic multi-needle machine (editable)', manufacturer: 'Generic', hoopWidth: 200, hoopHeight: 200, maxWidth: 180, maxHeight: 180, needles: 15,
@@ -59,6 +59,8 @@ interface State {
   columnWidth: number
   outlineStitch: 'running' | 'triple'
   fabrics: Record<string, any>
+  magic: MagicState | null
+  samKey: string | null
 
   set: (p: Partial<State>) => void
   notify: (msg: string, kind?: 'info' | 'error' | 'ok') => void
@@ -90,6 +92,10 @@ interface State {
   optimizeSequence: (ids?: string[]) => Promise<void>
   branch: (ids: string[], start: Pt) => void
   evaluate: () => Promise<void>
+  magicClick: (p: Pt, label: 0 | 1, add: boolean, view: [number, number, number, number]) => Promise<void>
+  magicCycle: (dir: 1 | -1) => void
+  magicAccept: () => void
+  magicCancel: () => void
 }
 
 let inflight = new Set<string>()
@@ -102,7 +108,7 @@ export const useStore = create<State>((set, get) => ({
   show: { reference: true, vectors: false, stitches: true, detection: false, grid: true, jumps: false, realistic: true, directions: false, needles: false, entryExit: true, regions: false },
   compare: 'off', wipe: 0.5, sim: { on: false, playing: false, pos: 0, speed: 1 },
   soloId: null, dialog: null, rightTab: 'inspector', busy: null, toast: null, health: null, cursor: null, template: 'Petal', dirty: false, lastCoalesce: null,
-  clipboard: [], evaluation: null, measure: null, motifName: 'vine', motifSize: 3, columnWidth: 2.5, outlineStitch: 'triple', fabrics: {},
+  clipboard: [], evaluation: null, measure: null, motifName: 'vine', motifSize: 3, columnWidth: 2.5, outlineStitch: 'triple', fabrics: {}, magic: null, samKey: null,
 
   set: p => set(p),
   notify: (msg, kind = 'info') => { set({ toast: { msg, kind } }); setTimeout(() => { if (get().toast?.msg === msg) set({ toast: null }) }, kind === 'error' ? 7000 : 3500) },
@@ -254,10 +260,10 @@ export const useStore = create<State>((set, get) => ({
       get().commit(d => ({
         ...d, name: d.objects.length ? d.name : name,
         objects: r.objects.map(o => defaultObject(o)),
-        reference: { dataUrl: r.reference.dataUrl, widthMm: r.reference.widthMm, heightMm: r.reference.heightMm, opacity: 0.55, originalId: r.reference.originalId, originalName: r.reference.originalName },
+        reference: { dataUrl: r.reference.dataUrl, widthMm: r.reference.widthMm, heightMm: r.reference.heightMm, opacity: 0.55, originalId: r.reference.originalId, originalName: r.reference.originalName, crop: r.reference.crop ?? null },
         analysis: { ...(r.analysis as Analysis), source: (r.source as any) },
       }))
-      set({ selection: [], stitches: {}, stitchSig: {}, evaluation: null, show: { ...get().show, reference: true, stitches: true }, rightTab: 'inspector' })
+      set({ selection: [], stitches: {}, stitchSig: {}, evaluation: null, magic: null, samKey: null, show: { ...get().show, reference: true, stitches: true }, rightTab: 'inspector' })
       get().notify(`${r.objects.length} objects created (${r.source}). Review and edit them.`, 'ok')
     } catch (e: any) {
       get().notify('Digitize failed: ' + e.message, 'error')
@@ -397,6 +403,56 @@ export const useStore = create<State>((set, get) => ({
     set({ busy: 'Evaluating: rendering stitches and comparing with the reference photo…' })
     try { set({ evaluation: await api.evaluate({ name: d.name, objects: d.objects, machine: d.machine, reference: d.reference, fabric: d.fabric }) }) } catch (e: any) { s.notify('Evaluation failed: ' + e.message, 'error') }
     finally { set({ busy: null }) }
+  },
+
+  // ---- click tool (SAM): click an element on the photo -> its outline -> a stitch object
+  magicClick: async (p, label, add, view) => {
+    const s = get()
+    const ref = s.design.reference
+    if (!ref) return s.notify('AI click: import a photo first (AI Digitize), the tool outlines elements of the reference photo.', 'error')
+    if (s.magic?.busy) return
+    if (Math.abs(p[0]) > ref.widthMm / 2 || Math.abs(p[1]) > ref.heightMm / 2) return s.notify('AI click: click on the photo.', 'error')
+    const prev = add && s.magic ? s.magic.points : []
+    if (!prev.length && label === 0) return s.notify('AI click: first click inside the element; Alt+click then removes parts.', 'error')
+    const points: [number, number, number][] = [...prev, [p[0], p[1], label]]
+    set({ magic: { points, result: s.magic && add ? s.magic.result : null, idx: s.magic && add ? s.magic.idx : 0, busy: true } })
+    const palette = Array.from(new Set(s.design.objects.map(o => o.color.toLowerCase())))
+    const body: any = { key: s.samKey, originalId: ref.originalId, crop: ref.crop ?? null, widthMm: ref.widthMm, heightMm: ref.heightMm, points, view, palette, fabric: s.design.fabric }
+    try {
+      let r
+      try { r = await api.samClick(body) } catch (e: any) {
+        if (e.message !== 'need-image') throw e
+        r = await api.samClick({ ...body, key: null, originalId: null, dataUrl: ref.dataUrl })
+      }
+      if (get().magic?.points !== points) return // cancelled or superseded meanwhile
+      if (!r.candidates.length) {
+        set({ magic: { points, result: null, idx: 0, busy: false }, samKey: r.key })
+        return get().notify('AI click: no element found here. Zoom in on it, or click nearer its centre.', 'error')
+      }
+      set({ magic: { points, result: r, idx: Math.max(0, r.best), busy: false }, samKey: r.key })
+    } catch (e: any) {
+      set({ magic: null })
+      get().notify('AI click failed: ' + e.message, 'error')
+    }
+  },
+  magicCycle: dir => {
+    const m = get().magic
+    if (!m?.result || m.busy) return
+    const n = m.result.candidates.length
+    set({ magic: { ...m, idx: (m.idx + dir + n) % n } })
+  },
+  magicCancel: () => set({ magic: null }),
+  magicAccept: () => {
+    const s = get()
+    const m = s.magic
+    const c = m?.result?.candidates[m.idx]
+    if (!m || !c || m.busy) return
+    const n = s.design.objects.filter(o => o.meta?.source === 'ai-click').length + 1
+    const kind = c.object.stitchType
+    const o = defaultObject({ ...c.object, id: newId(), name: `Click ${kind} ${n}`, meta: { ...(c.object.meta || {}), source: 'ai-click' } })
+    s.addObjects([o])
+    set({ magic: null })
+    s.notify(`Added "${o.name}" (${c.areaMm2.toFixed(1)} mm², ${kind}, ${o.color}${c.object.meta?.threadMatched ? ', existing thread' : ''}).`, 'ok')
   },
 }))
 

@@ -1,6 +1,6 @@
 import { applyXf, bboxOfObjects, BBox, Xf } from './geometry'
 import { SimStream } from './sim'
-import { EmbObject, Design, Pt, StitchData } from './types'
+import { EmbObject, Design, MagicState, Pt, StitchData } from './types'
 import { Show, ViewState } from './store'
 
 const imgCache = new Map<string, HTMLImageElement>()
@@ -32,6 +32,7 @@ export interface RenderState {
   editId?: string | null
   tool?: string
   measure?: [Pt, Pt] | null
+  magic?: MagicState | null
 }
 
 const ANGLED = new Set(['tatami', 'fishbone', 'zigzag'])
@@ -352,6 +353,27 @@ function drawHandles(ctx: CanvasRenderingContext2D, s: RenderState, vp: Viewport
   ctx.fillText(`${b.w.toFixed(1)} × ${b.h.toFixed(1)} mm`, tl[0], tl[1] + H + 5)
 }
 
+/** Click tool: outline of the candidate element (filled with its thread colour) and the clicked points. */
+function drawMagic(ctx: CanvasRenderingContext2D, s: RenderState) {
+  const m = s.magic
+  if (!m) return
+  const z = s.view.zoom
+  const c = m.result?.candidates[m.idx]
+  if (c) {
+    const o = c.object
+    ctx.beginPath(); pathOf(ctx, o.points, true); for (const h of o.holes) pathOf(ctx, h, true)
+    ctx.globalAlpha = 0.45; ctx.fillStyle = o.color; ctx.fill('evenodd'); ctx.globalAlpha = 1
+    ctx.lineWidth = 3.5 / z; ctx.strokeStyle = '#ffffff'; ctx.stroke()
+    ctx.lineWidth = 1.8 / z; ctx.setLineDash([5 / z, 3 / z]); ctx.strokeStyle = '#d01fd0'; ctx.stroke(); ctx.setLineDash([])
+  }
+  for (const [x, y, l] of m.points) {
+    ctx.beginPath(); ctx.arc(x, y, 5 / z, 0, Math.PI * 2)
+    ctx.fillStyle = l ? '#16a34a' : '#e5484d'; ctx.fill(); ctx.lineWidth = 1.5 / z; ctx.strokeStyle = '#fff'; ctx.stroke()
+    ctx.beginPath(); ctx.moveTo(x - 2.5 / z, y); ctx.lineTo(x + 2.5 / z, y); if (l) { ctx.moveTo(x, y - 2.5 / z); ctx.lineTo(x, y + 2.5 / z) }
+    ctx.stroke()
+  }
+}
+
 function drawDraft(ctx: CanvasRenderingContext2D, s: RenderState) {
   const d = s.draft
   if (!d) return
@@ -548,6 +570,7 @@ export function render(canvas: HTMLCanvasElement, s: RenderState, redraw: () => 
     if (s.show.entryExit && !s.simOn) drawEntryExit(ctx, s)
     drawEdit(ctx, s)
     drawDraft(ctx, s)
+    drawMagic(ctx, s)
     drawMeasure(ctx, s)
   }
   const sceneReference = (vp: Viewport) => {
