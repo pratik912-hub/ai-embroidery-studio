@@ -216,6 +216,18 @@ def sam_click(body: dict = Body(...)):
         raise HTTPException(422, str(e))
 
 
+@app.post("/api/sam/place")
+def sam_place(body: dict = Body(...)):
+    """Fit a clicked element into the design: overlap with existing fills (cut the new one / cut the existing ones /
+    keep) and the sewing position. body: {object, objects, mode?, fabric?}"""
+    from pipeline import clickseg
+    try:
+        return clickseg.place(body.get("object") or {}, body.get("objects") or [], str(body.get("mode") or "cut-new"),
+                              body.get("fabric"))
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+
+
 @app.post("/api/split")
 def split(obj: dict = Body(...)):
     parts = split_object(obj)

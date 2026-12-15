@@ -27,7 +27,7 @@ export const KEYTOOL: Record<string, Tool> = Object.fromEntries(TOOLS.map(t => [
 export const MOTIFS = ['vine', 'diamond', 'leaf', 'zigzag', 'loop']
 
 export default function ToolBar() {
-  const { tool, shapeMode, template, motifName, motifSize, columnWidth, outlineStitch, selection, magic } = useStore()
+  const { tool, shapeMode, template, motifName, motifSize, columnWidth, outlineStitch, selection, magic, magicMode } = useStore()
   const st = useStore.getState()
   const cur = TOOLS.find(t => t.id === tool)
   let lastGroup = ''
@@ -64,6 +64,14 @@ export default function ToolBar() {
         )}
         {tool === 'add' && (
           <div className="chips">{Object.keys(TEMPLATES).map(m => <button key={m} className={'chip' + (template === m ? ' on' : '')} onClick={() => st.set({ template: m })}>{m}</button>)}</div>
+        )}
+        {tool === 'magic' && (
+          <div className="chips" title="What happens where the new element overlaps objects that are already stitched">
+            {([['cut-new', 'Fill gaps only', 'The new element only fills what is not stitched yet (for missing parts)'],
+               ['cut-existing', 'Replace under it', 'Existing objects lose the part under the new element (for splitting a merged object)'],
+               ['keep', 'Overlap', 'No cutting: stitched on top of existing objects']] as const).map(([k, l, t]) => (
+              <button key={k} className={'chip' + (magicMode === k ? ' on' : '')} title={t} onClick={() => st.set({ magicMode: k })}>{l}</button>))}
+          </div>
         )}
         {tool === 'magic' && magic?.result && magic.result.candidates.length > 0 && (() => {
           const c = magic.result.candidates[magic.idx]

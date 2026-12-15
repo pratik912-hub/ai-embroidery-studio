@@ -64,6 +64,52 @@ class MaskToObject(unittest.TestCase):
         self.assertEqual(clickseg.apply_crop(img, None).shape[:2], (100, 200))
 
 
+def _sq(oid, x0, y0, x1, y1, color="#c0221e", seq=0, st="tatami"):
+    return {"id": oid, "name": oid, "points": [[x0, y0], [x1, y0], [x1, y1], [x0, y1]], "holes": [], "closed": True,
+            "stitchType": st, "color": color, "sequence": seq, "angle": 45, "density": 0.4, "meta": {}}
+
+
+class Placement(unittest.TestCase):
+    def area(self, o):
+        from engine.stitches import build_geometry
+        return build_geometry(o).area
+
+    def test_fill_gaps_only_keeps_small_overlap(self):
+        from engine.stitches import build_geometry
+        old = _sq("a", 0, 0, 10, 10)
+        r = clickseg.place(_sq("", 5, 5, 15, 15), [old], "cut-new")
+        self.assertEqual(r["update"], [])
+        self.assertEqual(len(r["add"]), 1)
+        g = build_geometry(r["add"][0])
+        self.assertTrue(70 < g.area < 80, g.area)                       # 100 minus the stitched 4.8 x 4.8
+        self.assertLess(g.intersection(build_geometry(old)).area, 2.5)  # only the 0.2 mm overlap strips
+
+    def test_already_stitched_is_refused(self):
+        with self.assertRaises(ValueError):
+            clickseg.place(_sq("", 2, 2, 8, 8), [_sq("a", 0, 0, 10, 10)], "cut-new")
+
+    def test_replace_under_it_trims_and_splits_existing(self):
+        old = _sq("a", 0, 0, 30, 10)
+        r = clickseg.place(_sq("", 12, -2, 18, 12), [old], "cut-existing")
+        self.assertEqual(len(r["update"]), 1)
+        self.assertLess(self.area(dict(old, **r["update"][0])), 160)
+        parts = [o for o in r["add"] if o.get("_after") == "a"]
+        self.assertEqual(len(parts), 1)                                  # the far side of the cut stays its own object
+        self.assertAlmostEqual(self.area(r["add"][0]), 6 * 14, delta=0.5)  # the new element itself, uncut
+
+    def test_lines_and_outlines_are_not_cut(self):
+        run = dict(_sq("r", 0, 0, 10, 10), stitchType="running")
+        r = clickseg.place(_sq("", 2, 2, 8, 8), [run], "cut-new")
+        self.assertAlmostEqual(self.area(r["add"][0]), 36, delta=0.5)
+
+    def test_sewing_order(self):
+        objs = [_sq("far_red", 80, 80, 90, 90, "#c0221e", 0), _sq("green", 20, 0, 30, 10, "#2e7d32", 1),
+                _sq("near_red", 40, 0, 50, 10, "#c0221e", 2), _sq("green2", 60, 0, 70, 10, "#2e7d32", 3)]
+        self.assertEqual(clickseg.place(_sq("", 32, 0, 38, 10, "#C0221E"), objs, "cut-new")["afterId"], "near_red")
+        r = clickseg.place(_sq("", 20, 20, 26, 26, "#1e40af"), objs, "cut-new")  # new thread: after the nearby block
+        self.assertEqual(r["afterId"], "green")
+
+
 @unittest.skipUnless(sam.available(), "SAM model not installed")
 class ClickEndToEnd(unittest.TestCase):
     def test_click_returns_the_element(self):

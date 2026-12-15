@@ -61,6 +61,7 @@ interface State {
   fabrics: Record<string, any>
   magic: MagicState | null
   samKey: string | null
+  magicMode: 'cut-new' | 'cut-existing' | 'keep'
 
   set: (p: Partial<State>) => void
   notify: (msg: string, kind?: 'info' | 'error' | 'ok') => void
@@ -94,7 +95,7 @@ interface State {
   evaluate: () => Promise<void>
   magicClick: (p: Pt, label: 0 | 1, add: boolean, view: [number, number, number, number]) => Promise<void>
   magicCycle: (dir: 1 | -1) => void
-  magicAccept: () => void
+  magicAccept: () => Promise<void>
   magicCancel: () => void
 }
 
@@ -108,7 +109,7 @@ export const useStore = create<State>((set, get) => ({
   show: { reference: true, vectors: false, stitches: true, detection: false, grid: true, jumps: false, realistic: true, directions: false, needles: false, entryExit: true, regions: false },
   compare: 'off', wipe: 0.5, sim: { on: false, playing: false, pos: 0, speed: 1 },
   soloId: null, dialog: null, rightTab: 'inspector', busy: null, toast: null, health: null, cursor: null, template: 'Petal', dirty: false, lastCoalesce: null,
-  clipboard: [], evaluation: null, measure: null, motifName: 'vine', motifSize: 3, columnWidth: 2.5, outlineStitch: 'triple', fabrics: {}, magic: null, samKey: null,
+  clipboard: [], evaluation: null, measure: null, motifName: 'vine', motifSize: 3, columnWidth: 2.5, outlineStitch: 'triple', fabrics: {}, magic: null, samKey: null, magicMode: 'cut-new',
 
   set: p => set(p),
   notify: (msg, kind = 'info') => { set({ toast: { msg, kind } }); setTimeout(() => { if (get().toast?.msg === msg) set({ toast: null }) }, kind === 'error' ? 7000 : 3500) },
@@ -442,17 +443,46 @@ export const useStore = create<State>((set, get) => ({
     set({ magic: { ...m, idx: (m.idx + dir + n) % n } })
   },
   magicCancel: () => set({ magic: null }),
-  magicAccept: () => {
+  magicAccept: async () => {
     const s = get()
     const m = s.magic
     const c = m?.result?.candidates[m.idx]
     if (!m || !c || m.busy) return
-    const n = s.design.objects.filter(o => o.meta?.source === 'ai-click').length + 1
-    const kind = c.object.stitchType
-    const o = defaultObject({ ...c.object, id: newId(), name: `Click ${kind} ${n}`, meta: { ...(c.object.meta || {}), source: 'ai-click' } })
-    s.addObjects([o])
-    set({ magic: null })
-    s.notify(`Added "${o.name}" (${c.areaMm2.toFixed(1)} mm², ${kind}, ${o.color}${c.object.meta?.threadMatched ? ', existing thread' : ''}).`, 'ok')
+    set({ magic: { ...m, busy: true } })
+    try {
+      // fit it into the design: overlap with existing fills + where it is sewn
+      const r = await api.samPlace({ object: { ...c.object, id: '__new__' }, objects: s.design.objects, mode: s.magicMode, fabric: s.design.fabric })
+      let n = s.design.objects.filter(o => o.meta?.source === 'ai-click').length
+      const fresh = r.add.map(a => {
+        const { _after, ...rest } = a
+        const mine = !_after
+        const o = defaultObject({ ...rest, id: newId(), name: mine ? `Click ${rest.stitchType} ${++n}` : rest.name,
+          meta: { ...(rest.meta || {}), ...(mine ? { source: 'ai-click' } : {}) } })
+        return { o, after: _after ?? r.afterId }
+      })
+      const upd = new Map(r.update.map(u => [u.id, u]))
+      s.commit(d => {
+        const kept = [...d.objects].filter(o => !r.remove.includes(o.id)).sort((a, b) => a.sequence - b.sequence)
+          .map(o => (upd.has(o.id) ? { ...o, ...upd.get(o.id)!, entry: null, exit: null } : o))
+        const order: EmbObject[] = []
+        const pending = [...fresh]
+        const flush = (after: string | null) => {
+          let i: number
+          while ((i = pending.findIndex(p => p.after === after)) >= 0) { const p = pending.splice(i, 1)[0]; order.push(p.o); flush(p.o.id) }
+        }
+        for (const o of kept) { order.push(o); flush(o.id) }
+        pending.forEach(p => order.push(p.o)) // no anchor: sewn last
+        return { ...d, objects: order.map((o, i) => ({ ...o, sequence: i })) }
+      })
+      const mineIds = fresh.filter((_, i) => !r.add[i]._after).map(f => f.o.id)
+      set({ magic: null, selection: mineIds })
+      const first = fresh[0]?.o
+      s.notify(`Added ${mineIds.length > 1 ? mineIds.length + ' pieces' : `"${first?.name}"`} (${first?.stitchType}, ${first?.color}${c.object.meta?.threadMatched ? ', existing thread' : ''})`
+        + (r.notes.length ? ' · ' + r.notes.join(' · ') : '') + (r.afterId ? ' · sewn next to its neighbours' : ''), 'ok')
+    } catch (e: any) {
+      set({ magic: { ...m, busy: false } })
+      s.notify('AI click: ' + e.message, 'error')
+    }
   },
 }))
 

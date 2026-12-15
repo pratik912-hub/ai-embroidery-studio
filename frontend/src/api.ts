@@ -35,6 +35,7 @@ export const api = {
   check: (design: Pick<Design, 'objects' | 'machine'> & { name?: string }) => post<CheckResult>('/api/check', design),
   recommend: (obj: EmbObject) => post<{ stitchType: string; reason: string; params: Record<string, any> }>('/api/recommend', obj),
   samClick: (body: any) => post<ClickResult>('/api/sam/click', body),
+  samPlace: (body: any) => post<{ add: (EmbObject & { _after?: string })[]; update: (Partial<EmbObject> & { id: string })[]; remove: string[]; afterId: string | null; notes: string[] }>('/api/sam/place', body),
   split: (obj: EmbObject) => post<{ parts: [number, number][][] }>('/api/split', obj),
   assistant: (message: string, design: any, selection: string[], history: any[]) => post<{ message: string; ops: any[]; source: string }>('/api/assistant', { message, design, selection, history }),
   exportFile: (design: any, format: string, includeStitches = true) =>
