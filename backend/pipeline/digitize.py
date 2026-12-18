@@ -32,6 +32,7 @@ from engine.optimize import auto_entry_exit, optimize_order
 from engine.quality import shape_metrics
 from engine.stitches import build_geometry
 
+from . import chains
 from .analyze import Stages, _data_url, chaikin, classify, decode_image, lab_to_hex, split_lobes, texture_orientation
 from .preprocess import LW, detect_embroidery, lab_float, lab_to_bgr
 from .regions import find_regions
@@ -1162,7 +1163,7 @@ def _fast_order(objects: List[dict]) -> List[str]:
 def run_pipeline(data: bytes, target_width_mm: float = 150.0, max_colors: int = 10, min_object_mm2: float = 1.0,
                  remove_bg: str = "auto", detail: float = 0.6, demo: bool = False, machine: Optional[dict] = None,
                  default_density: float = 0.4, crop: Optional[List[float]] = None, fabric: Optional[str] = None,
-                 bead_rows_as_lines: bool = True, use_sam: bool = True) -> dict:
+                 bead_rows_as_lines: bool = True, use_sam: bool = True, chains_on: bool = True) -> dict:
     stages = Stages()
     fab = fabric_profile(fabric)
     src = "demo" if demo else "rule-based"
@@ -1655,6 +1656,20 @@ def run_pipeline(data: bytes, target_width_mm: float = 150.0, max_colors: int = 
         choose_dot(objects[-1], fab)
     n_dots = len(objects) - n_bodies - n_lines
 
+    # chains: rows of one repeated unit (leaf / fishbone / diamond chains, cross-stitch borders) -> the unit repeated
+    t_ch = time.time()
+    ch_stats = None
+    if chains_on:
+        try:
+            chs = chains.find_chains({k: (body_lab == k) | (lines_lab == k) for k in range(K)}, gray.astype(np.float32), det["lab_n"],
+                                     [tuple(map(float, c)) for c in centers], det["model"].get("centres", []) if not det["full"] else [], px_mm)
+            ch_stats = chains.rebuild(objects, chs, gray.astype(np.float32), px_mm, to_mm, hexes, fab, src, min_obj)
+        except Exception as e:  # never fail an upload on this refinement
+            ch_stats = {"error": f"{type(e).__name__}: {e}"}
+    n_bodies = sum(1 for o in objects if o["meta"].get("kind") == "body")
+    n_lines = sum(1 for o in objects if o["meta"].get("kind") == "line")
+    n_dots = sum(1 for o in objects if o["meta"].get("kind") == "dot")
+
     # regions (neckline / border / butti / motif clusters)
     union = ((body_lab != 255) | lines | dot_mask).astype(np.uint8)
     regions, ridx = find_regions(union, mm_px, [o["meta"]["_c"] for o in objects], W, H)
@@ -1675,6 +1690,15 @@ def run_pipeline(data: bytes, target_width_mm: float = 150.0, max_colors: int = 
                    "one object, or miss a boundary that is only a change of stitch direction.")
     elif sam_note:
         stages.add("5b. Element separation (SAM)", "not run", "rule-based", t_sam, sam_note, "Fused same-colour elements are split by shape (necks) only.")
+    if ch_stats and ch_stats.get("error"):
+        stages.add("5c. Chains (repeated units)", "not run", "rule-based", t_ch, ch_stats["error"], "Rows of repeated units are digitized as found.")
+    elif ch_stats and ch_stats.get("chains"):
+        stages.add("5c. Chains (repeated units)", "centre line of each long narrow element, photo straightened along it, repeat length from "
+                   "the autocorrelation, repeats aligned one by one, unit = median of the aligned repeats, split into its leaves",
+                   "rule-based", t_ch, f"{ch_stats['chains']} chain(s) rebuilt as {ch_stats['units']} unit objects ("
+                   + "; ".join(ch_stats["detail"][:6]) + f"); {ch_stats['removed']} fused object(s) replaced, {ch_stats['trimmed']} trimmed",
+                   "Only rows with a clear repeat and units at least 0.9 mm wide are changed; each repeat keeps its own outline "
+                   "from the photo. Rows the colour segmentation missed (thread close to the cloth colour) are not found.")
     stages.add("6. Object identification", "shape/colour rules + repeat (Hu-moment) matching + region clustering (6 mm closing)", "rule-based", t0,
                ", ".join(f"{v} {k}" for k, v in sorted(kinds.items())) + (f"; {gid} repeated-motif group(s)" if gid else "") +
                (f"; regions: " + ", ".join(f"{r['label']} ({r['objectCount']})" for r in regions[:8]) if regions else ""),
